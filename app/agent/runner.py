@@ -116,6 +116,12 @@ class AgentRunner(Protocol):
         """
         ...
 
+    async def inspect_state(
+        self, thread_id: str, workspace: str | None = None
+    ) -> tuple[list[InterruptData], bool]:
+        """一次读取待确认项与悬空调用，避免同一入口重复反序列化检查点。"""
+        ...
+
     async def repair_after_abort(self, thread_id: str, workspace: str | None = None) -> int:
         """
         一轮被中断（用户点了停止、连接断了、进程被关）之后，把状态修回"可继续"。
@@ -173,6 +179,11 @@ class StubRunner:
 
     async def has_dangling_tool_calls(self, thread_id: str) -> bool:
         return False
+
+    async def inspect_state(
+        self, thread_id: str, workspace: str | None = None
+    ) -> tuple[list[InterruptData], bool]:
+        return await self.pending_interrupts(thread_id, workspace), False
 
     async def repair_after_abort(self, thread_id: str, workspace: str | None = None) -> int:
         """内存实现没有"悬空调用"这回事：中断即忘。"""

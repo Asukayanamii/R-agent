@@ -250,6 +250,16 @@ class LangGraphRunner:
             snapshot = await version.graph.aget_state(self._config(thread_id))
         return bool(unanswered_calls(snapshot.values.get("messages", [])))
 
+    async def inspect_state(
+        self, thread_id: str, workspace: str | None = None
+    ) -> tuple[list[InterruptData], bool]:
+        """一次读取待确认项与悬空调用，避免同一入口重复反序列化检查点。"""
+        async with self.runtime.lease(thread_id, scope=workspace or '') as version:
+            snapshot = await version.graph.aget_state(self._config(thread_id, workspace))
+        pending = [to_interrupt_data(item) for item in snapshot.interrupts]
+        dangling = bool(unanswered_calls(snapshot.values.get("messages", [])))
+        return pending, dangling
+
     async def repair_after_abort(self, thread_id: str, workspace: str | None = None) -> int:
         """
         一轮被中断后把状态修回"可继续"。
