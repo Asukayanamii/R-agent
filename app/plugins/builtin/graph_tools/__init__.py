@@ -15,6 +15,7 @@ agent 自己写不了——只有这里（人点过"确认"之后）才写它。
 
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
 from typing import Any
@@ -96,6 +97,51 @@ def _normalized(name: str, declaration: str, ctx: Any) -> str:
     return json.dumps(payload, ensure_ascii=False, indent=2) + '\n'
 
 
+def _validate_python_plugin(name: str, source: str) -> None:
+    """落盘与弹卡前的静态预检：语法错、缺少 plugin 入口或常见内核误用当场打回。"""
+    try:
+        tree = ast.parse(source, filename=f'{name}.py')
+    except SyntaxError as exc:
+        fail(f'{name}.py 语法错误（第 {exc.lineno or "?"} 行）：{exc.msg}')
+
+    has_plugin = False
+    plugin_value: ast.AST | None = None
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                if isinstance(target, ast.Name) and target.id == 'plugin':
+                    has_plugin = True
+                    plugin_value = stmt.value
+        elif isinstance(stmt, ast.AnnAssign):
+            if isinstance(stmt.target, ast.Name) and stmt.target.id == 'plugin':
+                has_plugin = True
+                plugin_value = stmt.value
+        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if stmt.name == 'plugin':
+                has_plugin = True
+
+    if not has_plugin:
+        fail(
+            f'{name}.py 里没有导出 plugin 对象：需要包含 '
+            'plugin = {"apply": apply, "name": ...}'
+        )
+
+    if isinstance(plugin_value, ast.Dict):
+        keys = [k.value for k in plugin_value.keys if isinstance(k, ast.Constant)]
+        if len(keys) == len(plugin_value.keys) and 'apply' not in keys:
+            fail(f'{name}.py 的 plugin 字典缺少 "apply" 键')
+
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == 'warning'
+            and isinstance(node.func.value, ast.Attribute)
+            and node.func.value.attr == 'logger'
+        ):
+            fail('内核日志 ctx.logger 没有 warning() 方法，请改用 ctx.logger.warn(...)')
+
+
 def default_config() -> dict:
     """默认值引用总体配置（`.env`）：`PLUGIN_AUTHOR_INSTALL` 默认关。
 
@@ -140,6 +186,7 @@ class GraphTools(Service):
             """把一个可编程插件（Python 源码）写进当前工作区插件库，并请求人工批准。
 
             - source 必须是完整源码，里面有 plugin = {"apply": apply, "name": "..."}
+            - 落盘与弹卡前会先做静态语法与入口预检（不通过直接返回报错，不浪费确认轮次）
             - 这等于让 agent 写能在进程里执行的代码：只有装配时显式放行才可用
             - 批准后在**下一个回合边界**生效；删文件 = 卸载
             """
@@ -233,6 +280,8 @@ class GraphTools(Service):
         target = plugins_dir() / f'{stem}{suffix}'
         if kind == 'add_fragment':
             text = _normalized(stem, text, self._service_ctx)
+        elif kind == 'install_plugin':
+            _validate_python_plugin(stem, text)
 
         _write(target, text)
         decision = _ask(

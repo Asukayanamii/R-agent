@@ -461,3 +461,50 @@ async def test_broken_declarations_are_reported_not_fatal(tmp_path):
     names = runtime.versions.current.node_names
     assert TASK_NODE in names  # 好的那个照常进图
     assert 'ghost_node' not in names
+
+
+async def test_python_service_reload_refreshes_graph_at_turn_boundary(tmp_path):
+    """修改只提供服务的 `.py` 热重载后，无需手动碰 `.json`，下一回合边界自动换上新实现。"""
+    runtime = await make_ready_runtime()
+    directory = plugins_dir(tmp_path)
+    directory.mkdir(parents=True)
+    svc_file = directory / 'svc.py'
+    svc_file.write_text(
+        'async def impl(state):\n'
+        '    impl.log.append("v1")\n'
+        '    return {}\n'
+        'impl.log = []\n\n'
+        'def apply(ctx):\n'
+        '    ctx.provide("research", impl)\n\n'
+        'plugin = {"apply": apply, "name": "workspace/svc"}\n',
+        encoding='utf-8',
+    )
+    write_plugin(directory)
+    approve(tmp_path, 'svc.py', 'research.json')
+
+    discovery = PluginDiscovery(runtime.ctx, global_dir=None, workspace=tmp_path, watch=False)
+    await discovery.scan()
+    await begin_turn(runtime)
+    v1_impl = runtime.ctx.get('research')
+    await runtime.versions.current.impls[TASK_NODE]({'messages': []})
+    assert v1_impl.log == ['v1']
+
+    svc_file.write_text(
+        'async def impl(state):\n'
+        '    impl.log.append("v2")\n'
+        '    return {}\n'
+        'impl.log = []\n\n'
+        'def apply(ctx):\n'
+        '    ctx.provide("research", impl)\n\n'
+        'plugin = {"apply": apply, "name": "workspace/svc"}\n',
+        encoding='utf-8',
+    )
+    report = await discovery.scan()
+    assert 'svc.py（工作区）' in report.loaded
+    assert runtime.build_report().pending_change is True
+
+    await begin_turn(runtime)
+    assert runtime.build_report().pending_change is False
+    await runtime.versions.current.impls[TASK_NODE]({'messages': []})
+    assert runtime.ctx.get('research').log == ['v2']
+    assert v1_impl.log == ['v1']

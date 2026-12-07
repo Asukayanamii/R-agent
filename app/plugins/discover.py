@@ -248,9 +248,12 @@ class PluginDiscovery:
     async def _scan(self) -> DiscoveryReport:
         report = DiscoveryReport()
         desired = self._desired(report)
+        changed_python = False
 
         for path in list(self._loaded):
             if path not in desired:
+                if path.suffix == '.py':
+                    changed_python = True
                 await self._unload(path, report)
 
         for path, (source, fingerprint) in desired.items():
@@ -261,7 +264,16 @@ class PluginDiscovery:
                 continue  # 同一份内容刚失败过：先放一放（改内容或过冷却期再试）
             if current is not None:
                 await self._unload(path, report)  # 文件变了：先摘旧的再装新的
+                if path.suffix == '.py':
+                    changed_python = True
             await self._load(path, source, fingerprint, report)
+            if path in self._loaded and path.suffix == '.py':
+                changed_python = True
+
+        if changed_python:
+            structure = self.ctx.get('structure', strict=False)
+            if structure is not None and hasattr(structure, 'invalidate'):
+                structure.invalidate(self.scope)
 
         self.last_report = report
         return report

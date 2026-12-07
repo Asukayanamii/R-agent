@@ -169,3 +169,25 @@ async def test_invalid_config_refuses_to_load():
         await fiber
 
     assert ctx.get('compaction') is None  # 没有半装载的服务留下
+
+
+def test_model_config_reasoning_effort_defaults_and_payload(monkeypatch):
+    """`LLM_REASONING_EFFORT` 留空时不发该字段；配置后透传到请求体。"""
+    from app.common import config
+    from app.plugins.builtin import model as model_plugin
+
+    monkeypatch.setattr(config, 'LLM_REASONING_EFFORT', 'low')
+    defaults = model_plugin.default_config()
+    assert defaults['reasoning_effort'] == 'low'
+
+    plain = model_plugin.build_model(
+        model_plugin.ModelSettings(model='m', api_key='k', base_url='http://localhost')
+    )
+    assert 'reasoning_effort' not in plain._get_request_payload([{'role': 'user', 'content': 'hi'}])
+
+    tuned = model_plugin.build_model(
+        model_plugin.ModelSettings(
+            model='m', api_key='k', base_url='http://localhost', reasoning_effort='low'
+        )
+    )
+    assert tuned._get_request_payload([{'role': 'user', 'content': 'hi'}])['reasoning_effort'] == 'low'

@@ -1,7 +1,9 @@
 """按正则搜索文件内容。"""
 
+import asyncio
 import fnmatch
 import re
+from pathlib import Path
 
 from langchain_core.tools import tool
 
@@ -68,6 +70,29 @@ async def grep_text(
     if not target.exists():
         fail(f"路径不存在：{rel(target)}")
 
+    return await asyncio.to_thread(
+        _grep_sync,
+        target,
+        regex,
+        pattern,
+        glob=glob,
+        before=before,
+        after=after,
+        max_results=max_results,
+    )
+
+
+def _grep_sync(
+    target: Path,
+    regex: re.Pattern[str],
+    pattern: str,
+    *,
+    glob: str,
+    before: int,
+    after: int,
+    max_results: int,
+) -> str:
+    """在工作线程里执行同步扫盘与正则匹配，避免阻塞 asyncio 事件循环。"""
     candidates = [target] if target.is_file() else walk_files(target)
     lead, trail = max(0, int(before)), max(0, int(after))
 

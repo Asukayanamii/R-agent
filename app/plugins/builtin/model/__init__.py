@@ -95,6 +95,7 @@ class ModelSettings:
     model: str = ''
     base_url: str = ''
     api_key: str = ''
+    reasoning_effort: str = ''
     max_retries: int = 0
     stream_chunk_timeout: int = 300
     """流式停顿看门狗（秒）。**0 = 关掉**（交给内核级 TCP 超时兜底），与 .env 里的写法一致。"""
@@ -108,6 +109,7 @@ class ModelSettings:
             model=str(options.get('model') or ''),
             base_url=str(options.get('base_url') or ''),
             api_key=str(options.get('api_key') or ''),
+            reasoning_effort=str(options.get('reasoning_effort') or '').strip().lower(),
             max_retries=int(options.get('max_retries', 0)),
             stream_chunk_timeout=int(options.get('stream_chunk_timeout', 300)),
             summary_model=str(options.get('summary_model') or ''),
@@ -123,6 +125,7 @@ class ModelSettings:
             model=config.LLM_MODEL,
             base_url=config.LLM_BASE_URL,
             api_key=config.LLM_API_KEY,
+            reasoning_effort=config.LLM_REASONING_EFFORT,
             max_retries=0,
             stream_chunk_timeout=config.LLM_STREAM_CHUNK_TIMEOUT or 0,
             summary_model=config.COMPACT_MODEL,
@@ -150,6 +153,7 @@ def build_model(
         base_url=settings.base_url,
         temperature=0,
         max_tokens=max_tokens,
+        reasoning_effort=settings.reasoning_effort or None,
         streaming=True,  # 关掉流式就没有 text_delta，前端只能等整段回复
         # SDK 自带的重试关掉：它不记日志、延迟不可控，还会和我们那层叠加次数
         # （3 × 2 次）。重试统一由 builtin/retry 负责，理由见那里。
@@ -174,6 +178,7 @@ class Config(Schema):
     model = Schema.string().default('').description('模型名，如 deepseek-chat')
     base_url = Schema.string().default('').description('OpenAI 兼容端点')
     api_key = Schema.string().default('').description('留空 = 提供"一调就报错"的占位模型')
+    reasoning_effort = Schema.string().default('').description('推理强度（low / medium / high / none）；留空跟随端点默认')
     max_retries = Schema.integer().default(0).description('SDK 自带重试次数；关掉，重试归 builtin/retry')
     stream_chunk_timeout = Schema.integer().default(300).description('流式停顿看门狗（秒）；0 = 关掉')
     summary_model = Schema.string().default('').description('摘要用哪个模型；留空跟随主模型')
@@ -187,6 +192,7 @@ def default_config() -> dict:
         'model': settings.model,
         'base_url': settings.base_url,
         'api_key': settings.api_key,
+        'reasoning_effort': settings.reasoning_effort,
         'max_retries': settings.max_retries,
         'stream_chunk_timeout': settings.stream_chunk_timeout,
         'summary_model': settings.summary_model,

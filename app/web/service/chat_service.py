@@ -68,9 +68,10 @@ class ChatService:
 
     async def _stuck_reason(self, thread_id: str, workspace: str | None = None) -> str | None:
         """会话是否卡着（用于索引里的 pending 标记）。"""
-        if await self._runner.is_interrupted(thread_id, workspace):
+        pending, dangling = await self._runner.inspect_state(thread_id, workspace)
+        if pending:
             return "待确认"
-        if await self._runner.has_dangling_tool_calls(thread_id):
+        if dangling:
             return "有悬空工具调用"
         return None
 
@@ -117,7 +118,7 @@ class ChatService:
         # 先解析工作区：读"有没有待确认"要按它选图——中断可能落在某工作区的片段节点上，
         # 全局图读不出那些任务（见 `LangGraphRunner.is_interrupted` 的说明）。
         workspace = await self._scope_workspace(thread_id)
-        pending = await self._runner.pending_interrupts(thread_id, workspace)
+        pending, dangling = await self._runner.inspect_state(thread_id, workspace)
         if pending:
             # 用户绕过了确认、直接又发了一条消息。这里不能只回一句"请先调用
             # /chat/resume"——他面对的是界面，没法自己构造请求，只会卡住。
@@ -131,7 +132,7 @@ class ChatService:
             yield self._protocol.message_end_event(uuid4().hex[:8])
             return
 
-        if await self._runner.has_dangling_tool_calls(thread_id):
+        if dangling:
             # 上一轮被中断（用户停止、连接断开、进程被关）会留下没人回应的工具调用，
             # provider 会直接拒掉下一次请求。先补一条"已中断"的结果，会话就还能接着用——
             # **中断之后不追究是谁导致的**，手动停止与意外断开是同一种状态、同一套修复。

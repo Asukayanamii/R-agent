@@ -94,6 +94,8 @@ USER_ENV_TEMPLATE = """\
 # LLM_API_KEY=
 # LLM_BASE_URL=https://api.deepseek.com/v1
 # LLM_MODEL=deepseek-chat
+# 推理模型思考强度（low / medium / high / none）；留空 = 按端点默认
+# LLM_REASONING_EFFORT=
 # 上下文窗口（tokens）：按你实际用的模型填，压缩阈值按它算
 # LLM_CONTEXT_WINDOW=64000
 
@@ -124,6 +126,7 @@ _load_env()
 LLM_API_KEY = os.getenv("LLM_API_KEY", "").strip()
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.deepseek.com/v1").strip()
 LLM_MODEL = os.getenv("LLM_MODEL", "deepseek-chat").strip()
+LLM_REASONING_EFFORT = os.getenv("LLM_REASONING_EFFORT", "").strip().lower()
 
 # 显式启用桩实现（复读 + 演练工具卡片 / 人工确认），用于没有模型时调前端交互。
 # 它**不是**兜底：没配 key 时对话接口直接报错，见 app/agent/langgraph_runner.py 的 _UnavailableModel。

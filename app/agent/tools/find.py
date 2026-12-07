@@ -1,6 +1,8 @@
 """按 glob 匹配查找文件。"""
 
+import asyncio
 import fnmatch
+from pathlib import Path
 
 from langchain_core.tools import tool
 
@@ -33,6 +35,11 @@ async def find(pattern: str, path: str = ".", max_results: int = 200) -> str:
             "\n".join(found) if found else f"{rel(target)} 不匹配 {pattern}"
         )
 
+    return await asyncio.to_thread(_find_sync, target, pattern, max_results)
+
+
+def _find_sync(target: Path, pattern: str, max_results: int) -> str:
+    """在工作线程里执行同步目录遍历，避免阻塞 asyncio 事件循环。"""
     matches: list[str] = []
     for item in walk_files(target):
         relative = item.relative_to(target).as_posix()
