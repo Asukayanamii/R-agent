@@ -357,3 +357,54 @@ async def test_resume_works_before_the_scope_exists(tmp_path):
 
     assert not any(item.type == 'error' for item in frames), [item.model_dump() for item in frames]
     assert trusted_files(workspace) == {'probe_notes.json'}
+
+
+@pytest.mark.parametrize(
+    ('source', 'expected_hint'),
+    [
+        ('def apply(ctx)\n    pass\n', '语法错误'),
+        ('def apply(ctx):\n    pass\n', 'plugin'),
+        ('def apply(ctx):\n    pass\nplugin = {"name": "ws/no_apply"}\n', 'apply'),
+        (
+            'def apply(ctx):\n    ctx.logger.warning("oops")\nplugin = {"apply": apply, "name": "ws/warn"}\n',
+            'ctx.logger.warn',
+        ),
+    ],
+)
+async def test_install_plugin_validates_source_before_writing(tmp_path, source, expected_hint):
+    """`install_plugin` 落盘与弹卡前先做静态预检：常见错误当场打回，不浪费审批轮次。"""
+    script = [
+        call('install_plugin', {'name': 'bad_plugin', 'source': source}),
+        AIMessage(content='我改一下', usage_metadata=USAGE),
+    ]
+    runtime, _, workspace = await make_wired(tmp_path, script, allow_install=True)
+
+    _, snapshot = await run_turn(runtime, workspace, 'dry-run', '装个插件')
+
+    assert not snapshot.interrupts
+    assert not (workspace / '.r-agent' / 'plugins' / 'bad_plugin.py').exists()
+    assert expected_hint in last_tool_text(snapshot)
+
+
+async def test_langgraph_runner_inspect_state_reports_pending_and_dangling(tmp_path):
+    """`LangGraphRunner.inspect_state` 一次查出待确认项与悬空调用。"""
+    from app.plugins.builtin import protocol as protocol_plugin
+    from app.agent.langgraph_runner import LangGraphRunner
+
+    script = [
+        call('add_fragment', {'name': 'probe_notes', 'declaration': DECLARATION}),
+        AIMessage(content='加好了', usage_metadata=USAGE),
+    ]
+    runtime, _, workspace = await make_wired(tmp_path, script + script)
+    await runtime.ctx.plugin(protocol_plugin.plugin, essential=True)
+    runner = LangGraphRunner(runtime, runtime.ctx.get('protocol'))
+
+    [item async for item in runner.stream('t1', '加一条链', workspace=str(workspace))]
+    pending, dangling = await runner.inspect_state('t1', str(workspace))
+    assert len(pending) == 1
+    assert dangling is True
+
+    await runner.abandon('t1', str(workspace))
+    pending_after, dangling_after = await runner.inspect_state('t1', str(workspace))
+    assert pending_after == []
+    assert dangling_after is False

@@ -5,8 +5,12 @@ description: 给 R-agent 写插件、启用插件或改图时读它。讲清插�
 
 # R-agent 插件
 
-这份技能讲三件事：**原理**（为什么这么设计）、**怎么写**（两种形态 + 校验规则）、
+这份技能讲三件事：**原理**（为什么这么设计）、**怎么写**（两种形态 + 常用模板 + 校验规则）、
 **怎么启用**（放哪、谁批准、什么时候生效、怎么查、怎么退）。
+
+> **最短开发闭环**：读完本文件即可直接动手，**不需要**再去逐个翻内置插件源码抄格式：
+> - 写 `.py` 可编程插件：照下方模板直接用 `install_plugin`（落盘前会自动做语法、入口和 `ctx.logger.warn` 静态预检，失败会当场退回修改，不浪费审批轮次）；
+> - 写 `.json` 声明片段：先调 1 次 `inspect_graph` 看 `services` 里有哪些 `callable: true` 的服务，再用 `add_fragment` 提交。
 
 ## 原理：一张图 = 骨架 + 挂载在锚点上的链
 
@@ -20,9 +24,9 @@ description: 给 R-agent 写插件、启用插件或改图时读它。讲清插�
   节点有两种：带 `run`（自己的代码）或带 `interface`（**服务名**，实现由别的插件给）。
 - **组装在回合边界生效**：插件装载/卸载/改片段只改"结构来源"，新的图在**下一个回合开始**时替换；
   正在跑的那一轮始终用旧图。**合成失败不改运行图**——坏插件不会把正在跑的会话带走。
-- **实现按值冻结**：合成那一刻，节点的实现（`run` 或 `interface` 解析出的服务对象）就**按值**进了图，
-  运行期不按名字回查——所以"改实现"和"改结构"是两条路：只改提供方 `.py` 时注册表里是新服务、
-  图里还跑旧实现，要等下一次结构变化搭车（见"怎么启用"与"常见错与对策"）。
+- **实现按值冻结 + 热重载自动刷图**：合成那一刻，节点的实现（`run` 或 `interface` 解析出的服务对象）按值进了图；
+  当只改了提供服务的 `.py` 文件时，热重载会在装载新服务后自动标记结构待重合成，**下一个回合边界**就会换上新实现
+  （不必手动再去动 `.json` 搭车）。
 - **一切皆插件**：协议、前端、工具箱、模型、重试、存储、沙箱策略、压缩、上下文注入……
   都是 `app/plugins/builtin/` 下的同级插件，靠服务（`ctx.provide`）与契约（`provides`/`requires`）互相认。
 
@@ -49,21 +53,54 @@ description: 给 R-agent 写插件、启用插件或改图时读它。讲清插�
 - 通道名只能是自己的命名空间 `plugin.<片段id>.<字段>`（内核通道 `messages`/`compaction`/
   `usage_anchor`/`harness`/`plugin_failures` 只有骨架能写）；`reducer`（合并语义）写不进 JSON。
 
-**形态二：`.py` 可编程插件**（装载即执行代码）：
+**形态二：`.py` 可编程插件**（装载即执行代码——按场景直接套下面 3 个最小完整模板）：
+
+1. **工具插件**（注册新工具，装载后下一次模型调用即用）：
+
+```python
+from langchain_core.tools import tool
+
+@tool
+async def ping_url(url: str) -> str:
+    """检查目标 URL 是否连通。"""
+    return f'checked: {url}'
+
+def apply(ctx, config=None):
+    ctx.tools.register(ping_url)
+    ctx.logger.info('ping_url 工具已注册')
+
+plugin = {'apply': apply, 'name': 'workspace/ping', 'inject': ['tools']}
+```
+
+2. **前端资产插件**（挂载静态页面，避免抢占内置 `/ui`）：
+
+```python
+from pathlib import Path
+
+ASSET_DIR = Path(__file__).resolve().parent.parent.parent / 'panel'
+
+def apply(ctx, config=None):
+    ctx.assets.mount('panel', str(ASSET_DIR))  # 访问 /panel/index.html
+    ctx.logger.info('panel 前端已挂载')
+
+plugin = {'apply': apply, 'name': 'workspace/panel'}
+```
+
+3. **服务 + 图节点插件**（同时支持被 `.json` 片段按 `interface` 引用，或直接贡献 `Fragment`）：
 
 ```python
 from app.kernel import Schema, Service
 
 class Notes(Service):
     def __init__(self, ctx):
-        super().__init__(ctx, 'research')      # 注册服务名 → 抽象节点就能找到实现
-    async def __call__(self, state):           # 服务本身可调用时，它就是节点实现
+        super().__init__(ctx, 'research')      # 服务名 → 抽象节点 interface="research"
+    async def __call__(self, state):           # 可调用 Service 可直接当节点
         return {}
 
 class Config(Schema):
     enabled = Schema.boolean().default(True)
 
-def default_config():                          # 默认值引用总体配置（.env）
+def default_config():
     return {'enabled': True}
 
 def apply(ctx, config=None):
@@ -74,7 +111,7 @@ plugin = {
     'apply': apply,
     'name': 'workspace/notes',
     'inject': ['tools'],                       # 依赖的服务（缺了会 PENDING，不报错）
-    'provides': 'research:v1',                  # 对外契约；requires 对不上会**拒绝装载**
+    'provides': 'research:v1',                 # 对外契约；requires 对不上会拒绝装载
     'Config': Config,
 }
 ```
@@ -123,7 +160,7 @@ plugin = {
   `ctx.provide`）装载即生效**——注册完工具，同一轮的下一次模型调用就能看到它（不用等边界）。
   注意能力类是**进程级**的：工作区插件注册的工具对所有会话可见；按工作区分域的只有结构版本。
   但 `ctx.provide` 的"即时"只对**新的名字查找**成立：已合成进图的节点实现是合成那一刻**按值冻结**的，
-  改提供方 `.py` 不会刷新它——要让新实现上车，先动片段集合（见排障表）。
+  好在热重载重新装载 `.py` 后会自动标记结构待重合成，等过一个回合边界即换上新实现。
 - **回退**：删掉插件文件（回合边界回到原样），或把文件名从 `trusted` 里去掉（撤信任）。
   节点连炸三次会被**熔断**（自动摘出该片段、报告里点名），修好后改文件即重新装载。
 
@@ -136,7 +173,7 @@ plugin = {
 | 报 `ANCHOR_UNKNOWN` | 锚点不是骨架声明的五个之一 | 用 `inspect_graph` 看锚点表 |
 | 报 `FRAGMENT_DUPLICATE` | 同一作用域里片段 `id` 重复 | 换 `id`（不同工作区可以同名） |
 | 图里看不到新链 | 还没到回合边界 / 被熔断 / 合成失败 | 看合成报告与 `graph_version` 的 `reason` |
-| 改了实现但节点还跑旧代码 | 只改提供方 `.py` 不触发重合成：实现按值冻结在合成那一刻 | 动一下引用它的 `.json`（哪怕只改一个字段），过一个回合边界让新实现上车 |
+| 改了实现但节点还跑旧代码 | 刚改完 `.py` 还在当前回合内 | `.py` 重载会自动标记结构待重合成，等进入下一回合边界即换上新实现 |
 | 报告里"未参与" | 插件 PENDING（`inject` 的服务没到） | 看它缺哪个服务名 |
 
 深入细节（完整示例与逐条规则）：

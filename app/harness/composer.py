@@ -91,6 +91,20 @@ class StructureService(Service):
     def _bump(self, scope: str) -> None:
         self._revisions[scope] = self._revisions.get(scope, 0) + 1
 
+    def invalidate(self, scope: str = '') -> None:
+        """标记该作用域（全局变动时含所有已登记作用域）需要重合成。
+
+        供插件发现器在热重载 `.py` 插件后调用：纯服务提供方不贡献片段，
+        片段集合本身没变，但图里按值冻结的节点实现需要借下一回合边界换新。
+        """
+        if scope:
+            self._bump(scope)
+            return
+        self._bump('')
+        for existing in list(self._revisions):
+            if existing:
+                self._bump(existing)
+
     def contribute(self, fragment: Fragment) -> Any:
         """贡献一个片段；返回撤销句柄（随调用方 fiber 卸载自动撤销）。
 
