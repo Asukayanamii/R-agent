@@ -2497,11 +2497,22 @@ function pluginAction(path, payload) {
     });
 }
 
-function pluginToggle(row) {
+async function pluginToggle(row) {
   const where = PL_WHERE[row.source];
   if (!where) return;
   // 「待批准」点启用 = 批准它（第一次使用的入口），所以这两个状态共用同一个按钮
   const enabled = row.state === "待批准" || row.state === "已停用";
+  const workspace = pluginWs;
+  if (enabled && row.file.endsWith(".plugin.json")) {
+    const ok = await confirmDialog({
+      title: "信任并启动本地程序",
+      bodyHtml: `启用 <b>${escapeHtml(row.file)}</b> 会以当前用户权限运行声明中的程序。` +
+        "它可以访问工作区以外的文件。启用前请核对启动命令和脚本来源。" +
+        '<br><span class="sub">后续重载可能再次启动程序。模型调用其工具时仍需单独确认。</span>',
+      okText: "信任并启用",
+    });
+    if (!ok || workspace !== pluginWs) return;
+  }
   pluginAction("/plugins/enable", {
     where,
     workspace: pluginWs,
@@ -2554,6 +2565,10 @@ function pluginRow(row) {
   if (PL_WHERE[row.source] && row.file) {
     const toggle = el("button", "", row.state === "已停用" || row.state === "待批准" ? "启用" : "停用");
     toggle.title = row.state === "待批准" ? "批准并启用它" : "";
+    if (row.file.endsWith(".plugin.json")) {
+      name.title += " · 外部程序";
+      if (toggle.textContent === "启用") toggle.title = "信任此声明并运行本地程序";
+    }
     toggle.disabled = pluginBusy;
     toggle.onclick = () => pluginToggle(row);
     acts.appendChild(toggle);

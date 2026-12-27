@@ -91,6 +91,15 @@ for line in sys.stdin:
         report = await discovery.scan()
         assert not report.failed
         assert ctx.tools.requires_approval("test__echo")
+        if not scoped:
+            # 第二份同名来源不得覆盖原先的工具或撤销已有审批。
+            first = ctx.tools.get("test__echo")
+            (plugins / "duplicate.plugin.json").write_bytes(
+                (plugins / "demo.plugin.json").read_bytes()
+            )
+            assert (await discovery.scan()).failed
+            assert ctx.tools.get("test__echo") is first
+            assert ctx.tools.requires_approval("test__echo")
         echo = ctx.tools.get("test__echo")
         assert convert_to_openai_tool(echo)["function"]["parameters"]["required"] == ["text"]
         assert await echo.ainvoke({"text": "示例"}) == "示例"
