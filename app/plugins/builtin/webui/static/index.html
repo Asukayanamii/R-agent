@@ -1567,15 +1567,15 @@ function userFacingText(text) {
   return `/skill:${head[1]}${args && args[1].trim() ? " " + args[1].trim() : ""}`;
 }
 
-function addUserTurn(text) {
+function addUserTurn(text, target = list) {
   const shown = userFacingText(text);
   const turn = el("div", "turn user");
   const body = el("div", "body");
   body.appendChild(el("div", "user-bubble", shown));
   addActions(body, () => shown);
   turn.appendChild(body);
-  list.appendChild(turn);
-  toBottom();
+  target.appendChild(turn);
+  if (target === list) toBottom();
 }
 
 function addAssistantTurn() {
@@ -1737,8 +1737,8 @@ function structNote(title, detail, summaryLabel) {
   return box;
 }
 
-function addStaticTurn(role, content, toolCalls = []) {
-  if (role === "user") { addUserTurn(content); return; }
+function addStaticTurn(target, role, content, toolCalls = []) {
+  if (role === "user") { addUserTurn(content, target); return; }
   const turn = el("div", "turn bot");
   turn.appendChild(el("div", "avatar", "AI"));
   const body = el("div", "body");
@@ -1757,8 +1757,7 @@ function addStaticTurn(role, content, toolCalls = []) {
   body.appendChild(md);
   if (content) addActions(body, () => content);
   turn.appendChild(body);
-  list.appendChild(turn);
-  toBottom();
+  target.appendChild(turn);
 }
 
 /* 一次助手回复的可变上下文 */
@@ -2236,29 +2235,27 @@ async function openThread(id) {
   clearList();
   try {
     const { messages, pending, compaction } = await loadHistory(id);
+    if (threadId !== id) return;
     if (!messages.length && !pending.length) {
       showEmpty();
       return;
     }
-    if (threadId !== id) return;
     let first = messages.length;
     const older = el("button","icon-btn","加载更早的消息");
     function page() {
       const height = scroll.scrollHeight;
       const top = scroll.scrollTop;
       const next = Math.max(0,first - 40);
-      const previous = document.createDocumentFragment();
-      while (list.firstChild) previous.append(list.firstChild);
-      if (next > 0) list.append(older);
+      const chunk = document.createDocumentFragment();
+      if (next > 0) chunk.append(older);
       messages.slice(next,first).forEach((m, i) => {
-        const index = i + next;
-      // 分隔线插在服务端算好的位置：那之前的消息发给模型时已换成摘要，界面上照旧完整
-      if (compaction && index === compaction.before) {
-        list.appendChild(compactionNote(compaction));
-      }
-        addStaticTurn(m.role, m.content, m.tool_calls || []);
+        // 分隔线使用全量历史中的下标，按页加载时只出现一次。
+        if (compaction && next + i === compaction.before) {
+          chunk.appendChild(compactionNote(compaction));
+        }
+        addStaticTurn(chunk, m.role, m.content, m.tool_calls || []);
       });
-      list.append(previous);
+      list.prepend(chunk);
       if (first === messages.length) toBottom();
       else scroll.scrollTop = top + scroll.scrollHeight - height;
       first = next;
@@ -2273,7 +2270,7 @@ async function openThread(id) {
       ctx.messageEnd({});
     }
   } catch (err) {
-    list.appendChild(el("div", "errbox", `加载历史失败：${err.message || err}`));
+    if (threadId === id) list.appendChild(el("div", "errbox", `加载历史失败：${err.message || err}`));
   }
 }
 
