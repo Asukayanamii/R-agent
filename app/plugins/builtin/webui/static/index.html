@@ -877,6 +877,7 @@
   #events .ev .sq { color: var(--text-faint); margin-right: 7px; }
   #events .ev .ty { color: var(--text); font-weight: 600; }
 </style>
+<link rel="stylesheet" href="./runs.css">
 </head>
 <body>
 
@@ -900,6 +901,11 @@
       <span class="icon">⌂</span><span class="label" id="wsLabel">工作区</span>
     </button>
     <span class="spacer"></span>
+    <select class="icon-btn" id="modelRoute" aria-label="模型路由" title="未配置的模型使用主模型">
+      <option value="auto">自动路由</option><option value="main">主模型</option>
+      <option value="fast">快速模型</option><option value="deep">深度模型</option>
+    </select>
+    <button class="icon-btn" id="runsBtn">运行记录</button>
     <button class="icon-btn" id="pluginBtn">插件</button>
     <button class="icon-btn" id="logBtn">事件</button>
   </div>
@@ -943,6 +949,18 @@
   <div class="pl-msg" id="plMsg"></div>
   <div class="pl-list" id="plList"></div>
 </div>
+
+<dialog id="runPanel" aria-labelledby="runTitle">
+  <header><strong id="runTitle">运行记录</strong><span id="runCount"></span>
+    <button class="icon-btn" id="runRefresh">刷新</button>
+    <button class="icon-btn" id="runClose">关闭</button>
+  </header>
+  <div id="runAlert" role="status" hidden></div>
+  <div class="runLayout">
+    <nav id="runList" aria-label="选择回合"></nav>
+    <section id="runDetail" aria-label="本轮详情"></section>
+  </div>
+</dialog>
 
 <aside id="drawer">
   <div class="inner">
@@ -1105,7 +1123,7 @@ async function streamEvents(path, body, ctx) {
 }
 
 const streamChat = (message, threadId, ctx) =>
-  streamEvents("/chat/stream", { message, thread_id: threadId }, ctx);
+  streamEvents("/chat/stream", { message, thread_id: threadId, route: document.getElementById("modelRoute").value }, ctx);
 const streamSkill = (name, args, threadId, ctx) =>
   streamEvents("/chat/skill", { thread_id: threadId, name, args }, ctx);
 const streamResume = (threadId, value, ctx) =>
@@ -1755,7 +1773,20 @@ function newTurn() {
 
   const paint = () => {
     scheduled = false;
-    textNode.innerHTML = renderMd(buffer);
+    // 大段流式输出先按纯文本追加尾部，结束时统一按完整 Markdown 渲染。
+    if (buffer.length > 6000 && caret.isConnected) {
+      if (textNode.dataset.plain === undefined) {
+        textNode.textContent = buffer;
+        textNode.style.whiteSpace = "pre-wrap";
+      } else {
+        textNode.append(document.createTextNode(buffer.slice(Number(textNode.dataset.plain))));
+      }
+      textNode.dataset.plain = String(buffer.length);
+    } else {
+      textNode.style.whiteSpace = "";
+      textNode.innerHTML = renderMd(buffer);
+    }
+    toBottom();
   };
 
   const ctx = {
@@ -1767,6 +1798,7 @@ function newTurn() {
     /* 被中断时的收尾。手动停止、连接断开、服务挂掉——一律同等对待，不给两套说法 */
     interrupted() {
       caret.remove();
+      if (buffer) paint();
       for (const t of Object.values(tools)) {
         if (!t.done) finishTool(t, "pending", "已中断");
       }
@@ -1777,7 +1809,6 @@ function newTurn() {
     text(t) {
       buffer += t;
       if (!scheduled) { scheduled = true; requestAnimationFrame(paint); }
-      toBottom();
     },
 
     toolStart(d) {
@@ -1872,7 +1903,7 @@ function newTurn() {
       if (buffer) paint();
       const u = d.usage || {};
       const note = (u.input_tokens || u.output_tokens)
-        ? `in ${u.input_tokens || 0} · out ${u.output_tokens || 0}`
+        ? `in ${u.input_tokens || 0} · out ${u.output_tokens || 0} · 缓存 ${u.input_tokens ? Math.round(100 * (u.cached_tokens || 0) / u.input_tokens) : 0}%`
         : "";
       addActions(body, () => buffer, note);
       toBottom();
@@ -1895,7 +1926,8 @@ function logEvent(seq, payload) {
   e.innerHTML = `<span class="sq">${seq || "-"}</span><span class="ty">${payload.type}</span>`;
   e.appendChild(document.createTextNode(" " + JSON.stringify(payload.data ?? {})));
   events.appendChild(e);
-  events.scrollTop = events.scrollHeight;
+  if (events.childElementCount > 800) events.firstElementChild.remove();
+  if (document.getElementById("drawer").classList.contains("open")) events.scrollTop = events.scrollHeight;
 }
 
 /* ============================================================
@@ -2208,13 +2240,31 @@ async function openThread(id) {
       showEmpty();
       return;
     }
-    messages.forEach((m, index) => {
+    if (threadId !== id) return;
+    let first = messages.length;
+    const older = el("button","icon-btn","加载更早的消息");
+    function page() {
+      const height = scroll.scrollHeight;
+      const top = scroll.scrollTop;
+      const next = Math.max(0,first - 40);
+      const previous = document.createDocumentFragment();
+      while (list.firstChild) previous.append(list.firstChild);
+      if (next > 0) list.append(older);
+      messages.slice(next,first).forEach((m, i) => {
+        const index = i + next;
       // 分隔线插在服务端算好的位置：那之前的消息发给模型时已换成摘要，界面上照旧完整
       if (compaction && index === compaction.before) {
         list.appendChild(compactionNote(compaction));
       }
-      addStaticTurn(m.role, m.content, m.tool_calls || []);
-    });
+        addStaticTurn(m.role, m.content, m.tool_calls || []);
+      });
+      list.append(previous);
+      if (first === messages.length) toBottom();
+      else scroll.scrollTop = top + scroll.scrollHeight - height;
+      first = next;
+    }
+    older.onclick = () => { older.remove(); page(); };
+    page();
 
     // 卡住的会话要能在这里继续确认，否则用户进来只见历史、无处可点
     if (pending.length) {
@@ -2938,5 +2988,6 @@ try {
   input.focus();
 })();
 </script>
+<script src="./runs.js"></script>
 </body>
 </html>

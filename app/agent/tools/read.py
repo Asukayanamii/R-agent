@@ -1,9 +1,12 @@
 """读取文本文件，带行号，超长时保留开头并给出续读位置。"""
 
+import asyncio
+
 from langchain_core.tools import tool
 
 from app.agent.sandbox import READ, guard_path
 from app.agent.tools.common import (
+    MAX_BYTES,
     MAX_LINES,
     fail,
     looks_binary,
@@ -26,11 +29,17 @@ async def read(path: str, offset: int = 1, limit: int = MAX_LINES) -> str:
     - **要读文件就用这个**，别用 bash 的 cat / head / tail / sed -n：这里带行号、
       支持分页续读，超长时还会告诉你下次从哪一行接着读
     """
-    return read_text(path, offset, limit)
+    target = read_target(path)
+    return (await asyncio.to_thread(windows, target, [(offset, limit)]))[0]
 
 
 def read_text(path: str, offset: int = 1, limit: int = MAX_LINES) -> str:
     """读取本体（与 `@tool` 壳分开）：批量工具要一次读好几段，直接复用这里。"""
+    target = read_target(path)
+    return windows(target, [(offset, limit)])[0]
+
+
+def read_target(path):
     try:
         target = guard_path(path, READ)
     except SandboxDenied as exc:
@@ -43,24 +52,58 @@ def read_text(path: str, offset: int = 1, limit: int = MAX_LINES) -> str:
     if looks_binary(target):
         fail(f"{rel(target)} 看起来是二进制文件，read 只处理文本")
 
+    return target
+
+
+def windows(target, requests, *, tolerant=False):
+    """分段读取，同一批的全部区间共享一次扫描，只保留窗口中的行。"""
+    ranges = [(max(1, start), min(MAX_LINES, max(1, count))) for start, count in requests]
+    selected = [dict(lines=[], size=0) for _ in ranges]
+    total = 0
+    starts = {}
+    for span, block in zip(ranges, selected):
+        starts.setdefault(span[0], []).append((sum(span), block))
+    active = []
     try:
-        text = target.read_text(encoding="utf-8", errors="replace")
+        with target.open(encoding='utf8', errors='replace') as stream:
+            for total, line in enumerate(stream, 1):
+                active.extend(starts.pop(total, ()))
+                if not active:
+                    continue
+                for stop, block in active:
+                    block['lines'].append(line.rstrip('\n')[:MAX_BYTES + 1])
+                    block['size'] += len(line) + 1
+                active = [(end, b) for end, b in active if end > total + 1 and b['size'] < MAX_BYTES]
     except OSError as exc:
         fail(f"读取失败：{exc}")
+    out = []
+    for (start, _), block in zip(ranges, selected):
+        if start > total:
+            error = f"{rel(target)} 共 {total} 行，起始行 {start} 超出范围"
+            if not tolerant:
+                fail(error)
+            out.append(error)
+        else:
+            out.append(format_window(target, start, total, block['lines']))
+    return out
 
-    lines = text.splitlines()
-    total = len(lines)
-    start = max(1, int(offset))
-    if start > total:
-        fail(f"{rel(target)} 共 {total} 行，起始行 {start} 超出范围")
 
-    window = lines[start - 1 : start - 1 + max(1, int(limit))]
+def format_window(target, start, total, window):
     width = len(str(start + len(window) - 1))
-    numbered = "\n".join(
-        f"{start + index:>{width}}\t{line}" for index, line in enumerate(window)
-    )
-
-    consumed = start - 1 + len(window)
+    numbered = []
+    used = 0
+    for i, line in enumerate(window):
+        entry = f"{start+i:>{width}}\t{line}"
+        size = len(entry.encode('utf8')) + bool(numbered)
+        if numbered and used + size > MAX_BYTES:
+            break
+        numbered.append(entry)
+        used += size
+    consumed = start - 1 + len(numbered)
+    numbered = "\n".join(numbered)
     more = f"续读用 offset={consumed + 1}" if consumed < total else ""
     header = f"{rel(target)}（共 {total} 行，显示 {start}-{consumed}）"
-    return f"{header}\n{truncate_head(numbered, more)}"
+    text = truncate_head(numbered, more)
+    if more and text == numbered:
+        text += f"\n[{more}]"
+    return f"{header}\n{text}"

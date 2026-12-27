@@ -3,6 +3,10 @@
 import asyncio
 import fnmatch
 import re
+import itertools
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
 from langchain_core.tools import tool
@@ -82,6 +86,29 @@ async def grep_text(
     )
 
 
+def _prefilter(files, pattern, regex):
+    """rg 只用于大量文件的纯文本预筛；精确语义、排序与上下文仍由 Python 决定。"""
+    binary = shutil.which('rg') if os.getenv('AGENT_GREP_RG') == '1' else None
+    if not binary or regex.flags & re.I or not re.fullmatch(r'[\w /:-]+', pattern):
+        yield from files
+        return
+    for group in itertools.batched(files, 128):
+        if len(group) < 32:
+            yield from group
+            continue
+        try:
+            result = subprocess.run([binary, '--no-config', '-0', '-l', '-F', '--text',
+                                     '--', pattern, *map(str, group)], timeout=10,
+                                    stdin=subprocess.DEVNULL, capture_output=True)
+            if result.returncode not in (0, 1):
+                yield from group
+                continue
+            hits = {Path(item.decode('utf8')) for item in result.stdout.split(b'\0') if item}
+            yield from (path for path in group if path in hits)
+        except (OSError, UnicodeError, subprocess.TimeoutExpired):
+            yield from group
+
+
 def _grep_sync(
     target: Path,
     regex: re.Pattern[str],
@@ -98,9 +125,8 @@ def _grep_sync(
 
     hits: list[str] = []
     reached_limit = False
-    for item in candidates:
-        if glob and not fnmatch.fnmatch(item.name, glob):
-            continue
+    matches = (p for p in candidates if not glob or fnmatch.fnmatch(p.name, glob))
+    for item in _prefilter(matches, pattern, regex):
         if looks_binary(item):
             continue
         try:

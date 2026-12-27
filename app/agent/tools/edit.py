@@ -1,10 +1,13 @@
 """在文件里精确替换一段文本。"""
 
+from pathlib import Path
+
 from langchain_core.tools import tool
 
 from app.agent.sandbox import WRITE, guard_path
 from app.agent.tools.common import fail, rel
 from app.agent.tools.diff import build_diff
+from app.agent.tools.changes import commit
 from app.common.exceptions import SandboxDenied
 
 
@@ -57,6 +60,19 @@ def apply_edit(
 
     返回 (给模型的一句话, 给界面画的差异)。
     """
+    pending = {}
+    message = stage_edit(pending, path, old_string, new_string, replace_all)
+    before, after = next(iter(pending.values()))
+    commit(pending)
+    return message, file_diff(before, after)
+
+
+def file_diff(before, after):
+    return build_diff(before.decode().replace("\r\n", "\n"), after.decode().replace("\r\n", "\n"))
+
+
+def stage_edit(pending: dict[Path, tuple[bytes, bytes]], path, old_string, new_string, replace_all):
+    """每个路径只保留原始与最新版本，后续条目针对前一条的结果匹配。"""
     if not old_string:
         fail("old_string 不能为空")
 
@@ -69,12 +85,12 @@ def apply_edit(
         fail(f"{rel(target)} 不是文件")
 
     try:
-        # 必须用 newline="" 读：`Path.read_text()` 是通用换行模式，会把 CRLF 先吃成 LF，
-        # 下面的 uses_crlf 就永远是假——"保留原换行风格"会变成死代码，改一处就把整个
-        # CRLF 文件的行尾翻掉（实测踩到）。
-        with target.open(encoding="utf-8", newline="") as handle:
-            raw = handle.read()
-    except OSError as exc:
+        if target in pending:
+            original, current = pending[target]
+        else:
+            original = current = target.read_bytes()
+        raw = current.decode('utf8')
+    except (OSError, UnicodeError) as exc:
         fail(f"读取失败：{exc}")
 
     # 统一按 LF 比较，写回时再还原原文件的换行风格，
@@ -112,12 +128,6 @@ def apply_edit(
     )
     output = updated.replace("\n", "\r\n") if uses_crlf else updated
 
-    try:
-        target.write_text(output, encoding="utf-8", newline="")
-    except OSError as exc:
-        fail(f"写入失败：{exc}")
-
+    pending[target] = original, output.encode("utf8")
     places = count if replace_all else 1
-    # 返回值分两路：正文是模型看到的那一句话，差异数据只给界面用（模型刚改完，不需要
-    # 再把改动读一遍——那会一直占着上下文）。见 tools/diff.py 的模块说明。
-    return f"已修改 {rel(target)}（{strategy}，替换 {places} 处）", build_diff(text, updated)
+    return f"已修改 {rel(target)}（{strategy}，替换 {places} 处）"

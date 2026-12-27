@@ -23,6 +23,7 @@ from .graph_version_dao import GraphVersionDao
 from .graph_version_service import GraphVersionService
 from .thread_index_dao import ThreadIndexDao
 from .workspace_dao import WorkspaceDao
+from .runs import Runs
 
 PLUGIN_ID = 'builtin/store'
 STORE_CONTRACT = 'store:v1'
@@ -78,6 +79,10 @@ async def apply(ctx: Any, config: Any = None) -> None:
     await audit_dao.open()
     ctx.cleanup(audit_dao.close, 'store.audit')
 
+    runs = Runs(path)
+    await runs.open()
+    ctx.cleanup(runs.db.close, 'store.runs')
+    ctx.provide('runs', runs)
     ctx.provide('checkpointer', checkpointer)
     ctx.provide('index', index)
     ctx.provide('workspaces', workspaces)

@@ -66,6 +66,7 @@ async def _load_plugins(ctx: Context) -> None:
         graph_tools,
         model,
         protocol,
+        project,
         retry,
         sandbox,
         skillbook,
@@ -104,6 +105,7 @@ async def _load_plugins(ctx: Context) -> None:
         sandbox,
         skillbook,
         atomic_tools,
+        project,
         graph_tools,
         webui,
     )
@@ -237,6 +239,7 @@ async def startup() -> None:
         ctx.get("workspaces"),
         ctx.get("protocol"),
         skill_extra_roots=lambda: _skill_extra_roots(ctx),
+        runs=ctx.get("runs"),
     )
     _provide(ctx, "chat", service)
 
@@ -271,6 +274,8 @@ async def shutdown() -> None:
         handle()
     _service_handles.clear()
     _service_names.clear()
+    if _context is not None:
+        await _context.fiber.dispose()
     _context = None
     await _exit_stack.aclose()
     logger.debug("服务已关闭，连接已释放")

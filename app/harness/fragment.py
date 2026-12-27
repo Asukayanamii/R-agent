@@ -105,6 +105,7 @@ class NodeSpec:
     reads: tuple[str, ...] = ()
     writes: tuple[str, ...] = ()
     impl_id: str = ''
+    passthrough: bool = False  # 仅显式标记且没有挂载内容的空锚点允许折叠
 
     def __post_init__(self) -> None:
         if (self.run is None) == (self.interface is None):
@@ -152,6 +153,7 @@ class ChannelSpec:
     name: str
     reducer: Callable[..., Any] | None = None
     default: Any = None
+    storage: Any = None  # 可选的 LangGraph 通道实现，逻辑契约仍由 reducer 给出
 
 
 @dataclass(frozen=True)
@@ -440,6 +442,7 @@ def fragment_spec(fragment: Fragment) -> dict[str, Any]:
                 'reads': list(node.reads),
                 'writes': list(node.writes),
                 'impl_id': node.impl_id,
+                'passthrough': node.passthrough,
             }
             for node in fragment.nodes
         ],

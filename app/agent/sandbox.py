@@ -218,12 +218,12 @@ def _covers(path: Path, mode: str) -> bool:
     )
 
 
-def _denied(path: Path, mode: str) -> bool:
+def _denied(path: Path, mode: str, protected=None) -> bool:
     # 授权文件是"禁区中的禁区"，按绝对路径精确命中，不走名字模式：
     # - 读：边界必须对 agent 不透明——它能读到自己的授权文件，就会学着去探测/绕过；
     # - 写：写进去**当场不生效**（内存缓存优先），重启后却被采纳——一条真实的
     #   持久化越权路径，比"读"更危险；插件授权清单同理（写它 = 自己批准自己的插件）。
-    if path in _auth_files():
+    if path in (protected if protected is not None else _auth_files()):
         return True
     policy = current_policy()
     patterns = policy.deny_write if mode == WRITE else policy.deny_read
@@ -277,6 +277,21 @@ def _trusted_read_roots() -> tuple[Path, ...]:
 
 def _in_trusted_read_root(path: Path) -> bool:
     return any(path == root or root in path.parents for root in _trusted_read_roots())
+
+
+def scan_policy(root: Path):
+    protected = _auth_files()
+    return lambda candidate: can_scan(root, candidate, protected)
+
+
+def can_scan(root: Path, path: Path, protected=None) -> bool:
+    """递归工具逐项复核，不跟随指向搜索根之外的链接，也不在工作线程弹审批卡。"""
+    try:
+        if path.is_symlink() or path.is_junction():
+            return False
+        return path.is_relative_to(root) and not _denied(path, READ, protected)
+    except OSError:
+        return False
 
 
 def guard_path(raw: str, mode: str) -> Path:

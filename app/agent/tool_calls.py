@@ -16,6 +16,7 @@ import asyncio
 import logging
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import ToolException
@@ -66,7 +67,8 @@ def make_tools_node(registry: Any):
 
         approved: dict[str, bool] = {}
         for call in calls:
-            if registry.requires_approval(call["name"]):
+            if (registry.requires_approval(call["name"]) or
+                    (call["name"] == "run_workflow" and call["args"].get("check") not in (None, False))):
                 decision = interrupt(
                     {
                         "prompt": f"请求调用 {call['name']}，参数 {call['args']}",
@@ -79,6 +81,8 @@ def make_tools_node(registry: Any):
         token = _workspace_token(config)
         try:
             results = await run_calls(calls, config, approved, registry)
+            for result in results:
+                result.id = result.id or uuid4().hex
         finally:
             if token is not None:
                 current_workspace.reset(token)
@@ -98,7 +102,7 @@ async def invoke_call(
     """
     if not approved.get(call["id"], True):
         logger.warning("工具被拒绝 name=%s", call["name"])
-        return ToolMessage(content=REJECT_MESSAGE, tool_call_id=call["id"])
+        return ToolMessage(content=REJECT_MESSAGE, tool_call_id=call["id"], status="error")
 
     # 执行前广播一次（观测/审计的挂点；拦截类策略走审批名单或服务事件）
     registry.pre_execute(call)
@@ -129,11 +133,11 @@ async def invoke_call(
         # 不用 LangChain 的 handle_tool_error：它要靠运行时能取到 tool_call_id
         # 才会把 status 包进 ToolMessage，而这里是手写的执行路径。
         logger.warning("工具失败 name=%s：%s", call["name"], exc)
-        return error_message(call["id"], str(exc))
+        return error_message(call["id"], redact_secrets(str(exc)))
     except Exception as exc:
         # 其余异常（参数校验失败、工具内部 bug）：同样是失败，标出是异常
         logger.warning("工具异常 name=%s：%s", call["name"], exc)
-        return error_message(call["id"], f"工具执行失败：{exc}")
+        return error_message(call["id"], redact_secrets(f"工具执行失败：{exc}"))
     # 按完整 tool_call 调用（带上 name / id / type）时，LangChain 会把正文、artifact、
     # tool_call_id 一起包进 ToolMessage——artifact 是工具留给界面的结构化数据
     # （`content_and_artifact`，目前只有 edit 的结构化差异用它），正文进提示词、artifact 不进。

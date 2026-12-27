@@ -90,13 +90,18 @@ def looks_binary(path: Path, sniff: int = 8192) -> bool:
 def walk_files(root: Path, limit: int = 20000):
     """遍历文件，跳过噪音目录，目录名与文件名都排序以保证结果稳定。"""
     seen = 0
+    from app.agent.sandbox import scan_policy
+    can_scan = scan_policy(root)
+
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(name for name in dirnames if name not in SKIP_DIRS)
+        dirnames[:] = sorted(name for name in dirnames if name not in SKIP_DIRS and can_scan(Path(dirpath) / name))
         for name in sorted(filenames):
             seen += 1
             if seen > limit:
                 return
-            yield Path(dirpath) / name
+            candidate = Path(dirpath) / name
+            if can_scan(candidate):
+                yield candidate
 
 
 def clip_bytes(text: str, limit: int = MAX_BYTES) -> tuple[str, int]:

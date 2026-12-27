@@ -1,5 +1,6 @@
 from collections.abc import AsyncIterator
 from uuid import uuid4
+from typing import Literal
 
 from fastapi import APIRouter, Query
 from fastapi.responses import StreamingResponse
@@ -48,10 +49,66 @@ RESUME_DOC = f"""
 
 
 class ChatRequest(BaseModel):
+    route: Literal["auto", "main", "fast", "deep"] = "auto"
     message: str = Field(..., min_length=1, description="用户输入")
     thread_id: str | None = Field(
         None, description="会话 ID，不传则新建并通过首帧 thread 事件返回"
     )
+
+
+class RunRequest(BaseModel):
+    thread_id: str
+    run_id: str
+
+
+class FileDecision(RunRequest):
+    path: str | None = None
+    action: Literal['accept', 'undo']
+
+
+class BranchRequest(RunRequest):
+    worktree: bool = False
+
+
+class GuidanceRequest(BaseModel):
+    thread_id: str
+    enable: bool
+
+
+@router.get('/runs')
+async def timeline(thread_id: str):
+    return Result.success(data=await get_service().timeline(thread_id))
+
+
+@router.get('/runs/diff')
+async def changes(thread_id: str, run_id: str):
+    return Result.success(data=await get_service().runs.diff(thread_id, run_id))
+
+
+@router.post('/runs/files')
+async def decide(payload: FileDecision):
+    return Result.success(data=await get_service().decide(
+        payload.thread_id, payload.run_id, payload.path, payload.action))
+
+
+@router.post('/runs/branch')
+async def branch(payload: BranchRequest):
+    return Result.success(data=await get_service().branch(
+        payload.thread_id, payload.run_id, payload.worktree))
+
+
+@router.post('/runs/guidance')
+async def guidance(payload: GuidanceRequest):
+    return Result.success(data=await get_service().tune(payload.thread_id, payload.enable))
+
+
+class ExportSkillRequest(BaseModel):
+    thread_id: str
+
+
+@router.post('/runs/skill')
+async def export_skill(payload: ExportSkillRequest):
+    return Result.success(data=await get_service().export_skill(payload.thread_id))
 
 
 class ResumeRequest(BaseModel):
@@ -110,7 +167,7 @@ async def chat_stream(payload: ChatRequest) -> StreamingResponse:
     thread_id = payload.thread_id or uuid4().hex
     return _sse(
         thread_id,
-        get_service().stream(thread_id=thread_id, message=payload.message),
+        get_service().stream(thread_id=thread_id, message=payload.message, route=payload.route),
     )
 
 

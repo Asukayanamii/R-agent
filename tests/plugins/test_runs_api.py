@@ -1,0 +1,53 @@
+"""串起应用装配、SSE、运行记录、文件决策和会话分支。测试只使用临时工作区与假模型。"""
+
+from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+
+from app import main
+from app.common import config
+from app.plugins.builtin import model
+from benchmarks.turns import LocalModel
+
+
+def test_run_api_end_to_end(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "SQLITE_PATH", str(tmp_path / "session.db"))
+    monkeypatch.setattr(config, "STUB_ENABLED", False)
+    monkeypatch.setattr(config, "PLUGINS_ENABLED", False)
+    monkeypatch.setattr(main, "_configure_logging", lambda: None)
+    monkeypatch.setattr(model, "build_model", lambda *a, **kw: LocalModel())
+    monkeypatch.setenv("AGENT_FILE_HISTORY", "1")
+    target = tmp_path / "test.txt"
+
+    async def write(self, messages, **kwargs):
+        calls = []
+        if messages[-1].content == "write":
+            calls = [dict(id="write1", name="write", args={"path": "test.txt", "content": "hello"})]
+        answer = AIMessage(content="" if calls else "done", tool_calls=calls)
+        return ChatResult(generations=[ChatGeneration(message=answer)])
+
+    monkeypatch.setattr(LocalModel, "_agenerate", write)
+    with TestClient(main.app) as client:
+        thread = {"thread_id": "demo"}
+        assert (
+            client.put("/chat/workspace", json={**thread, "path": str(tmp_path)}).json()["code"]
+            == 0
+        )
+        result = client.post("/chat/stream", json={**thread, "message": "write", "route": "fast"})
+        assert "message_end" in result.text and target.read_bytes() == b"hello"
+        run = client.get("/chat/runs", params=thread).json()["data"]["runs"][0]
+        assert run["status"] == "done" and run["route"] == "fast"
+        query = {**thread, "run_id": run["id"]}
+        changes = client.get("/chat/runs/diff", params=query).json()["data"]
+        assert len(changes) == 1 and changes[0]["created"]
+        assert (
+            client.get("/chat/runs/diff", params={**query, "thread_id": "other"}).json()["data"]
+            == []
+        )
+        assert client.post("/chat/runs/skill", json=thread).status_code == 400
+        assert client.post("/chat/runs/branch", json=query).json()["data"]["thread_id"] != "demo"
+        assert client.post("/chat/runs/files", json={**query, "action": "undo"}).json()["data"] == 1
+        assert not target.exists()
+        assert client.post("/chat/runs/files", json={**query, "action": "undo"}).status_code == 400
+        assert client.get("/ui/runs.js").status_code == 200
+        assert client.get("/ui/runs.css").status_code == 200

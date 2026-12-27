@@ -11,7 +11,7 @@
 - **展平**：骨架节点、锚点、片段节点全进同一张图——检查点布局、`next` 语义、
   `as_node=` 写入路径都与现状一致（阶段 0 探针 3 已实测：旧 thread 零风险）。
 
-锚点插链：锚点节点**永远在**（空着就是透传），挂上链以后把锚点的出边改接到链尾——
+锚点插链：逻辑锚点永远在，未挂载的透传节点可在编译时折叠。挂上链以后把锚点的出边改接到链尾——
 `post_model` 上挂了链，条件边的源就是链尾（探针 1 实测路由照常）。
 """
 
@@ -200,7 +200,9 @@ def build_state_type(channels: Mapping[str, ChannelSpec], name: str) -> type:
     """
     fields: dict[str, Any] = {}
     for channel in channels.values():
-        if channel.reducer is not None:
+        if channel.storage is not None:
+            fields[channel.name] = Annotated[list, channel.storage]
+        elif channel.reducer is not None:
             fields[channel.name] = Annotated[Any, channel.reducer]
         else:
             fields[channel.name] = Any
@@ -543,10 +545,34 @@ def compose(
         [(source, list(targets.values())) for source, _, targets in routes],
     )
 
+    # spec 和 impls 保留逻辑拓扑。物理图只消除显式声明的空锚点，
+    # 不能仅根据名字推断自定义骨架的节点没有副作用。
+    omitted = set()
+    for anchor in base.anchors:
+        if anchor in mounted or not nodes[anchor].passthrough:
+            continue
+        exits = [dst for src, dst in edges if src == anchor]
+        branches = [route for route in routes if route[0] == anchor]
+        if len(exits) == 1 and not branches and exits[0] != anchor:
+            dest = exits[0]
+            edges = [(a, dest if b == anchor else b) for a, b in edges if a != anchor]
+            routes = [(a, fn, {k: dest if v == anchor else v for k, v in targets.items()})
+                      for a, fn, targets in routes]
+        elif len(branches) == 1 and not exits:
+            parents = [src for src, dst in edges if dst == anchor]
+            if len(parents) != 1 or any(anchor in t.values() for _, _, t in routes):
+                continue
+            edges = [(a, b) for a, b in edges if b != anchor]
+            routes = [(parents[0] if a == anchor else a, fn, t) for a, fn, t in routes]
+        else:
+            continue
+        omitted.add(anchor)
+
     # ---- 构建 + 编译 ----
     builder = StateGraph(state_type)
     for name, impl in impls.items():
-        builder.add_node(name, impl)
+        if name not in omitted:
+            builder.add_node(name, impl, input_schema=state_type)
     for source, target in edges:
         builder.add_edge(
             START if source == START_NODE else source,
@@ -574,5 +600,5 @@ def compose(
 
 
 def render_mermaid(graph: Any) -> str:
-    """把编译好的图画成 mermaid（空锚点也在图里——它们是普通节点）。"""
+    """把实际执行图画成 mermaid，逻辑挂载点另见版本报告。"""
     return graph.get_graph().draw_mermaid()

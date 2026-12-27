@@ -15,18 +15,33 @@
 | `POST` | `/chat/compact` | 主动压缩上下文（等价 `/compact`）；跳过阈值与冷却，检查点原消息一条不删 |
 | `GET` | `/chat/history?thread_id=...` | 读取历史消息、挂起中的待确认项与压缩分界 |
 | `GET` | `/chat/threads?limit=50` | 列出既有会话（按最近更新倒序），并附带 `default_workspace` |
-| `DELETE` | `/chat/threads/{thread_id}` | 硬删除会话（检查点 + 索引 + 归属绑定；不删工作区沙箱授权），幂等 |
+| `DELETE` | `/chat/threads/{thread_id}` | 硬删除会话（检查点 + 运行记录和文件快照 + 索引 + 归属绑定；不删工作区沙箱授权），幂等 |
 | `PUT` | `/chat/workspace` | 将新会话绑定到指定工作区（仅用户可控，agent 不可改） |
 | `GET` | `/chat/browse?path=...` | 浏览服务器目录以挑选工作区（**不受沙箱约束**，暴露公网前需先加鉴权） |
 | `GET` | `/chat/skills?workspace=...` | 列出工作区可用技能元数据（**不依赖模型**，未配 Key 也可列出） |
+
+### 运行记录与文件决策
+
+| 方法 | 路径 | 查询参数或 JSON 字段 |
+| --- | --- | --- |
+| GET | `/chat/runs` | `thread_id`，返回 `runs`、`evaluation`、`guidance` |
+| GET | `/chat/runs/diff` | `thread_id`、`run_id`，按文件返回结构化差异 |
+| POST | `/chat/runs/files` | `thread_id`、`run_id`、`action` 取 `accept` 或 `undo`，可选相对路径 `path`，省略时处理所有未决文件 |
+| POST | `/chat/runs/branch` | `thread_id`、`run_id`、`worktree`（默认 false），返回新会话 ID 和工作区 |
+| POST | `/chat/runs/guidance` | `thread_id`、布尔值 `enable`，采用或撤销当下的会话建议 |
+| POST | `/chat/runs/skill` | `thread_id`，把已采用的当前建议写入手动技能，返回名称和路径 |
+
+`run_id` 取自 `runs[].id`。文件变动、工作树基准和存储限制见[运行记录与工作区工具](运行记录与工作区工具.md)。
 
 ### 关键请求体示例
 
 * **`POST /chat/stream`**
 
   ```json
-  {"message": "你好", "thread_id": "可选，不传则自动新建"}
+  {"message": "你好", "thread_id": "可选，不传则自动新建", "route": "auto"}
   ```
+
+  `route` 可选 `auto`、`main`、`fast` 或 `deep`，默认自动选择。
 
 * **`POST /chat/resume`**（`thread_id` 必须与中断时一致）
 

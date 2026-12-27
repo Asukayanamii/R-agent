@@ -4,6 +4,7 @@ from langchain_core.tools import tool
 
 from app.agent.sandbox import WRITE, guard_path
 from app.agent.tools.common import fail, rel
+from app.agent.tools.changes import commit
 from app.common.exceptions import SandboxDenied
 
 
@@ -28,8 +29,8 @@ async def write(path: str, content: str) -> str:
 
     existed = target.is_file()
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8", newline="")
+        before = target.read_bytes() if existed else None
+        commit({target: (before, content.encode("utf-8"))})
     except OSError as exc:
         fail(f"写入失败：{exc}")
 

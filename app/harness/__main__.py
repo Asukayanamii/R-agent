@@ -1,4 +1,4 @@
-"""画图 CLI：``python -m app.harness`` 把当前骨架画成 mermaid（空锚点也在图里）。
+"""画图 CLI：``python -m app.harness`` 把当前骨架画成 mermaid（折叠空锚点）。
 
     python -m app.harness > docs/graph.mmd
 
@@ -41,7 +41,7 @@ class _DrawOnlyModel(BaseChatModel):
 
 COMMENTS = """%% 这张图由代码生成，别手改。重新生成：
 %%   python -m app.harness > docs/graph.mmd
-%% 图来自合成器（builtin/loop 骨架 + 当前挂载的片段），空锚点也会画出来。
+%% 图来自合成器（builtin/loop 骨架 + 当前挂载的片段），未挂载的空锚点已折叠。
 %% 渲染 graph.png **不要**用 langchain 的 draw_mermaid_png：它用标准 base64 拼 URL，
 %% payload 里一旦出现 '/' 就 404（实测）。走 urlsafe：
 %%   b64 = base64.urlsafe_b64encode(Path("docs/graph.mmd").read_bytes()).decode()

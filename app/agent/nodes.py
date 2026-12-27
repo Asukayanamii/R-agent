@@ -11,6 +11,7 @@
 import logging
 from time import monotonic
 from typing import Any
+from uuid import uuid4
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, ToolMessage
@@ -21,6 +22,9 @@ from app.agent.compaction.runtime import compact_once
 from app.agent.messages import usable_compaction
 from app.agent.prompts import build_system_prompt
 from app.agent.usage import cache_read_tokens
+from app.agent.turn import current_turn
+from app.agent.policy import choose, exhausted, repeated
+import os
 
 logger = logging.getLogger(__name__)
 
@@ -121,7 +125,7 @@ def make_compact_node(summary_model: BaseChatModel, settings: Any = None, retry:
 
 
 def make_model_node(
-    model: BaseChatModel, registry: Any, context: Any = None, retry: Any = None
+    model: BaseChatModel, registry: Any, context: Any = None, retry: Any = None, routes: dict | None = None
 ):
     """
     构造模型调用节点。节点本身无状态：每轮都把 system prompt 重新拼在历史前面，
@@ -145,8 +149,23 @@ def make_model_node(
         # 静态上下文（项目约定 + 技能索引）随工作区变，所以每轮按当前工作区重拼。
         # 同一工作区内它是稳定的：变了才动前缀缓存，见 prompts.build_system_prompt。
         workspace = (config.get("configurable") or {}).get("workspace")
-        static = context.static(workspace) if context is not None else ""
+        turn = current_turn.get()
+        selected = choose(routes, model, turn, messages)
+        if turn:
+            turn.reason = exhausted(turn)
+            if turn.reason:
+                return {"messages": [AIMessage(content=turn.reason, id=uuid4().hex)]}
+            turn.calls += 1
+            turn.model_name = getattr(selected, 'model_name', '') or type(selected).__name__
+        if turn and workspace in turn.static:
+            static = turn.static[workspace]
+        else:
+            static = context.static(workspace) if context is not None else ""
+            if turn:
+                turn.static[workspace] = static
         prompt = build_system_prompt(workspace, static=static)
+        if turn and turn.guidance:
+            prompt += '\n' + turn.guidance
         if usable_compaction(compaction, len(messages)):
             prompt = with_summary(prompt, compaction["summary"])
             messages = [messages[0], *messages[compaction["from_index"] :]]
@@ -157,7 +176,17 @@ def make_model_node(
                 len(messages),
             )
 
-        model_with_tools = model.bind_tools(list(registry.snapshot()))
+        scope = os.path.normcase(os.path.realpath(workspace or '.'))
+        tools = [t for t in registry.snapshot()
+                 if (getattr(t, 'metadata', None) or {}).get('scope') in (None, '', scope)]
+        # 工具列表每步现取，实例被热替换时立即重新绑定。
+        binding = (id(selected), tuple(id(tool) for tool in tools))
+        if turn and binding in turn.bindings:
+            model_with_tools = turn.bindings[binding][0]
+        else:
+            model_with_tools = selected.bind_tools(tools)
+            if turn:
+                turn.bindings[binding] = (model_with_tools, tools)
         call = {
             "config": config,
             "thread_id": (config.get("configurable") or {}).get("thread_id") or "-",
@@ -177,7 +206,7 @@ def make_model_node(
                 logger.warning(
                     "模型拒绝了这次请求：%s\n  形状：%s",
                     error,
-                    _request_shape(prompt_messages, registry, model, call["thread_id"]),
+                    _request_shape(prompt_messages, registry, selected, call["thread_id"]),
                 )
             raise
         meta = getattr(response, "usage_metadata", None) or {}
@@ -196,6 +225,13 @@ def make_model_node(
             sum(len(_text_of(message)) for message in prompt_messages),
             stop,
         )
+        if turn:
+            turn.tokens += meta.get('total_tokens') or (meta.get('input_tokens', 0) + meta.get('output_tokens', 0))
+            if repeated(turn, getattr(response, 'tool_calls', None)):
+                turn.reason = f'连续 {turn.consecutive} 次请求相同的工具和参数，本次已停止执行。'
+                return {"messages": [AIMessage(content=turn.reason, id=uuid4().hex)]}
+        if isinstance(response, AIMessage) and not response.id:
+            response.id = uuid4().hex
         if not meta:
             return {"messages": [response]}
         return {

@@ -26,6 +26,8 @@ from app.agent.compaction.policy import TAG as COMPACT_TAG
 from app.agent.compaction.runtime import COMPACT_NODE
 from app.agent.messages import brief, text_of, to_diff, to_interrupt_data
 from app.agent.nodes import log_step_limit
+from app.agent.turn import current_turn
+from app.agent.messages import unanswered_calls
 from app.agent.usage import cache_read_tokens
 from app.harness.events import (
     CompactData,
@@ -63,14 +65,23 @@ async def translate_events(
     finish_reason = ""
     started = monotonic()
     tool_started: dict[str, float] = {}
+    turn = current_turn.get()
 
     try:
         async for event in graph.astream_events(inputs, config=config, version="v2"):
             kind = event["event"]
             tagged_compact = COMPACT_TAG in (event.get("tags") or [])
+            review = 'review_team' in (event.get("tags") or [])
 
+            if turn and kind == "on_chat_model_start":
+                turn.begin(event['run_id'], 'summary' if tagged_compact else 'review' if review else 'model',
+                           event.get('metadata', {}).get('ls_model_name') or turn.model_name or event['name'])
+            if turn and kind == "on_chat_model_error":
+                turn.end(event['run_id'], False)
             if kind == "on_chat_model_stream":
-                if tagged_compact:
+                if turn and (span := turn.active.get(event['run_id'])):
+                    span.setdefault('ttft_ms', turn.ms() - span['start_ms'])
+                if tagged_compact or review:
                     continue
                 # 模型边生成边推 chunk，增量直接透传，前端累加即得完整回复
                 text = text_of(event["data"].get("chunk"))
@@ -80,12 +91,15 @@ async def translate_events(
             elif kind == "on_chat_model_end":
                 output = event["data"].get("output")
                 meta = getattr(output, "usage_metadata", None) or {}
+                if turn:
+                    turn.end(event['run_id'], input_tokens=meta.get('input_tokens', 0),
+                             output_tokens=meta.get('output_tokens', 0), cached_tokens=cache_read_tokens(output))
                 usage = Usage(
                     input_tokens=usage.input_tokens + meta.get("input_tokens", 0),
                     output_tokens=usage.output_tokens + meta.get("output_tokens", 0),
                     cached_tokens=usage.cached_tokens + cache_read_tokens(output),
                 )
-                if tagged_compact:
+                if tagged_compact or review:
                     logger.debug(
                         "摘要调用 tokens=%d/%d",
                         meta.get("input_tokens", 0),
@@ -188,6 +202,11 @@ async def translate_events(
 
     # 中断不出现在 astream_events 里，只能跑完从状态快照读。
     snapshot = await graph.aget_state(config)
+    if turn:
+        turn.after = snapshot.config['configurable'].get('checkpoint_id', '')
+        turn.pending = bool(snapshot.interrupts or unanswered_calls(snapshot.values.get('messages', [])))
+        if turn.reason:
+            yield TextDeltaEvent(data=TextDeltaData(text=turn.reason))
     for item in snapshot.interrupts:
         data = to_interrupt_data(item)
         logger.info("等待人工确认 thread=%s：%s", thread_id, brief(data.prompt))

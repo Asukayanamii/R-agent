@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from langgraph.channels import DeltaChannel
 from langgraph.graph import END as GRAPH_END
 from langgraph.graph import add_messages
 from langgraph.prebuilt import tools_condition
@@ -45,6 +46,13 @@ ANCHORS = ('entry', 'pre_model', 'post_model', 'post_tools', 'finish')
 """入站锚点表（各锚点的触发频率见设计稿 §2.4）：换一种 loop = 换一张锚点表。"""
 
 
+def _merge_messages(state, writes):
+    """把增量重放为与逐次 add_messages 相同的结果，包括替换和删除。"""
+    for update in writes:
+        state = add_messages(state, update)
+    return state
+
+
 async def _passthrough(state: dict) -> dict:
     """空锚点的实现：透传（什么都不写）。要产出就挂片段，别改骨架。"""
     return {}
@@ -71,21 +79,22 @@ def apply(ctx: Any) -> None:
         nodes=(
             # stamp 只声明位置，实现由装配器注入（结构戳要带本版本的 id 与哈希）
             NodeSpec('stamp', interface=STAMP_INTERFACE, writes=(HARNESS,)),
-            NodeSpec('entry', run=_passthrough),
+            NodeSpec('entry', run=_passthrough, passthrough=True),
             compact_node,
-            NodeSpec('pre_model', run=_passthrough),
+            NodeSpec('pre_model', run=_passthrough, passthrough=True),
             NodeSpec(
                 'agent',
-                run=make_model_node(ctx.model, ctx.tools, ctx.get('context'), ctx.get('retry')),
+                run=make_model_node(ctx.model, ctx.tools, ctx.get('context'), ctx.get('retry'),
+                                    ctx.get('model_routes')),
                 reads=(MESSAGES, COMPACTION),
                 writes=(MESSAGES, USAGE_ANCHOR),
             ),
-            NodeSpec('post_model', run=_passthrough),
+            NodeSpec('post_model', run=_passthrough, passthrough=True),
             # tools 是抽象节点：实现由服务 tools（builtin/toolbox）给出——
             # 注册表与审批名单都在执行时现取，能力集变化不需要重建图
             NodeSpec('tools', interface='tools', reads=(MESSAGES,), writes=(MESSAGES,)),
-            NodeSpec('post_tools', run=_passthrough),
-            NodeSpec('finish', run=_passthrough),
+            NodeSpec('post_tools', run=_passthrough, passthrough=True),
+            NodeSpec('finish', run=_passthrough, passthrough=True),
         ),
         edges=(
             EdgeSpec(START_NODE, 'stamp'),
@@ -106,7 +115,8 @@ def apply(ctx: Any) -> None:
             EdgeSpec('finish', END_NODE),
         ),
         channels=(
-            ChannelSpec(MESSAGES, reducer=add_messages),
+            ChannelSpec(MESSAGES, reducer=add_messages,
+                        storage=DeltaChannel(_merge_messages, snapshot_frequency=32)),
             ChannelSpec(COMPACTION),
             ChannelSpec(USAGE_ANCHOR),
             ChannelSpec(HARNESS),

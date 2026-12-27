@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Any
 
@@ -208,6 +209,11 @@ def apply(ctx: Any, config: Any = None) -> None:
     settings = ModelSettings.from_mapping(config)
     ctx.provide('model', build_model(settings))
     ctx.provide('summary_model', build_summary_model(settings))
+    routes = {}
+    for key in ('fast', 'deep'):
+        if name := os.getenv(f'LLM_{key.upper()}_MODEL', '').strip():
+            routes[key] = build_model(settings, name=name)
+    ctx.provide('model_routes', routes)
     if settings.api_key:
         ctx.logger.info(
             '模型已就绪：%s @ %s（摘要模型 %s）',

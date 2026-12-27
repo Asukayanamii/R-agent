@@ -34,8 +34,10 @@ async def lifespan(app: FastAPI):
     await startup()
     # 资产注册表放在 app.state 上：那条动态路由按请求查表，装卸只改表、不动路由表
     setattr(app.state, ASSETS_STATE_ATTR, get_assets())
-    yield
-    await shutdown()
+    try:
+        yield
+    finally:
+        await shutdown()
 
 
 app = FastAPI(

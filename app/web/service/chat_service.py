@@ -8,6 +8,7 @@
 import asyncio
 import logging
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from datetime import datetime, timezone
 from pathlib import Path
 import sys
@@ -17,6 +18,7 @@ from uuid import uuid4
 from pydantic import BaseModel
 
 from app.agent.runner import AgentRunner
+from app.agent.turn import Turn, current_turn
 from app.agent.skills import find_skill, load_skills, render_skill_invocation
 from app.common.config import PROJECT_ROOT
 from app.common.exceptions import InvalidInput
@@ -46,10 +48,13 @@ class ChatService:
         workspaces: Any,
         protocol: Any,
         skill_extra_roots: Any = None,
+        runs: Any = None,
     ) -> None:
         """`index` / `workspaces` 是 `builtin/store` 插件提供的服务（鸭子类型：不 import 插件）；
         `skill_extra_roots` 是**现取**插件技能库的可调用对象（`builtin/skillbook` 那类），
         这样 `/skills` 与 `/skill:<名字>` 与提示词里的索引看到的是同一批技能。"""
+        self.runs = runs
+        self.active: dict[str, Turn] = {}
         self._runner = runner
         self._index = index
         self._workspaces = workspaces
@@ -75,10 +80,53 @@ class ChatService:
             return "有悬空工具调用"
         return None
 
-    async def stream(self, thread_id: str, message: str) -> AsyncIterator[BaseModel]:
+    def _require_idle(self, thread_id):
+        if thread_id in self.active:
+            raise InvalidInput('该会话仍在运行，请稍后再试')
+
+    async def _observe(self, thread_id, stream, route='auto'):
+        self._require_idle(thread_id)
+        turn = Turn(thread_id, route)
+        self.active[thread_id] = turn
+        try:
+            if self.runs is not None:
+                try:
+                    turn.guidance = await self.runs.guidance(thread_id)
+                except Exception:
+                    logger.exception("读取建议失败，继续使用默认策略 thread=%s", thread_id)
+            # ContextVar 只在驱动业务流时设置。SSE 的消费者可能交给另一个任务收尾。
+            async with aclosing(stream):
+                while True:
+                    token = current_turn.set(turn)
+                    try:
+                        event = await anext(stream, None)
+                    finally:
+                        current_turn.reset(token)
+                    if event is None:
+                        break
+                    turn.observe(event)
+                    yield event
+        except (asyncio.CancelledError, GeneratorExit):
+            turn.status = 'cancelled'
+            raise
+        except Exception:
+            turn.status = 'error'
+            raise
+        finally:
+            try:
+                if self.runs is not None:
+                    await self.runs.save(turn)
+            except Exception:
+                logger.exception("记录运行指标失败 thread=%s", thread_id)
+            finally:
+                self.active.pop(thread_id, None)
+
+    async def stream(self, thread_id: str, message: str, route: str = 'auto') -> AsyncIterator[BaseModel]:
         """跑一轮普通对话：标题就用这条消息。"""
-        async for event in self._stream(thread_id, message=message, title=message):
-            yield event
+        stream = self._stream(thread_id, message=message, title=message)
+        async with aclosing(self._observe(thread_id, stream, route)) as events:
+            async for event in events:
+                yield event
 
     async def stream_skill(
         self, thread_id: str, name: str, args: str = ""
@@ -102,10 +150,10 @@ class ChatService:
         args = args.strip()
         title = f"/skill:{skill.name}" + (f" {args}" if args else "")
         logger.info("技能调用 thread=%s 技能=%s（%s）", thread_id, skill.name, skill.scope)
-        async for event in self._stream(
-            thread_id, message=render_skill_invocation(skill, args), title=title
-        ):
-            yield event
+        stream = self._stream(thread_id, message=render_skill_invocation(skill, args), title=title)
+        async with aclosing(self._observe(thread_id, stream)) as events:
+            async for event in events:
+                yield event
 
     async def _stream(
         self, thread_id: str, *, message: str, title: str
@@ -118,6 +166,8 @@ class ChatService:
         # 先解析工作区：读"有没有待确认"要按它选图——中断可能落在某工作区的片段节点上，
         # 全局图读不出那些任务（见 `LangGraphRunner.is_interrupted` 的说明）。
         workspace = await self._scope_workspace(thread_id)
+        if turn := current_turn.get():
+            turn.workspace = workspace
         pending, dangling = await self._runner.inspect_state(thread_id, workspace)
         if pending:
             # 用户绕过了确认、直接又发了一条消息。这里不能只回一句"请先调用
@@ -137,6 +187,8 @@ class ChatService:
             # provider 会直接拒掉下一次请求。先补一条"已中断"的结果，会话就还能接着用——
             # **中断之后不追究是谁导致的**，手动停止与意外断开是同一种状态、同一套修复。
             fixed = await self._runner.repair_after_abort(thread_id, workspace)
+            if turn := current_turn.get():
+                turn.initial = None
             logger.info("会话有悬空调用，补 %d 条后继续 thread=%s", fixed, thread_id)
         logger.info(
             "对话开始 thread=%s 消息=%d 字 工作区=%s",
@@ -155,7 +207,14 @@ class ChatService:
         await self._record(thread_id, title=title, workspace=workspace)
 
     async def resume(self, thread_id: str, value: str) -> AsyncIterator[BaseModel]:
+        async with aclosing(self._observe(thread_id, self._resume(thread_id, value))) as events:
+            async for event in events:
+                yield event
+
+    async def _resume(self, thread_id: str, value: str) -> AsyncIterator[BaseModel]:
         workspace = await self._scope_workspace(thread_id)
+        if turn := current_turn.get():
+            turn.workspace = workspace
         logger.info(
             "继续对话 thread=%s 选择=%s 工作区=%s",
             thread_id,
@@ -265,6 +324,7 @@ class ChatService:
         边界就不存在了。所以这个方法只应该被用户触发的接口调用，且只作用于刚诞生的会话：
         既有会话的归属不允许被别的动作顺手改掉（界面上选目录 = 开一条新对话，不是搬走手上这条）。
         """
+        self._require_idle(thread_id)
         target = Path(path.strip() or ".").expanduser()
         if not target.is_absolute():
             target = PROJECT_ROOT / target
@@ -289,7 +349,10 @@ class ChatService:
         "中断态被新消息破坏、留下悬空 tool_calls"的坏死会话——那种会话同样需要
         用户注意，只是不能再 resume，只能新建。
         """
-        pending = await self._stuck_reason(thread_id, workspace) is not None
+        turn = current_turn.get()
+        pending = turn.pending if turn and turn.thread_id == thread_id else None
+        if pending is None:
+            pending = await self._stuck_reason(thread_id, workspace) is not None
         logger.debug(
             "刷新索引 thread=%s 标题=%s pending=%s",
             thread_id,
@@ -305,8 +368,61 @@ class ChatService:
             )
         )
 
+    async def timeline(self, thread_id):
+        from app.agent.policy import evaluate
+        records = await self.runs.list(thread_id)
+        enabled = await self.runs.guidance(thread_id)
+        return dict(runs=records, guidance=enabled, evaluation=evaluate(records))
+
+    async def tune(self, thread_id, enable):
+        result = await self.timeline(thread_id)
+        advice = result['evaluation']['proposal'] if enable else ''
+        if enable and not advice:
+            raise InvalidInput('没有可应用的改进建议')
+        await self.runs.set_guidance(thread_id, advice)
+        return advice
+
+    async def export_skill(self, thread_id):
+        from app.agent.policy import save_skill
+        self._require_idle(thread_id)
+        result = await self.timeline(thread_id)
+        advice = result['evaluation']['proposal']
+        if not advice or result['guidance'] != advice:
+            raise InvalidInput('请先在本会话采用当前的改进建议')
+        workspace = await self._scope_workspace(thread_id)
+        return await asyncio.to_thread(save_skill, workspace, advice)
+
+    async def decide(self, thread_id, key, path, action):
+        if thread_id in self.active:
+            raise InvalidInput('请等待会话结束后再处理文件')
+        return await self.runs.decide(thread_id, key, path, action,
+                                      await self._scope_workspace(thread_id))
+
+    async def branch(self, thread_id, key, worktree=False):
+        from app.plugins.builtin.project import create_worktree
+        if thread_id in self.active:
+            raise InvalidInput('请等待会话结束后再创建分支')
+        workspace = await self._scope_workspace(thread_id)
+        runs = await self.runs.list(thread_id)
+        run = next((r for r in runs if r['id'] == key), None)
+        if not run or run['status'] != 'done' or not run['checkpoint'] or run['workspace'] != workspace:
+            raise InvalidInput('请选择当前工作区已完成的回合')
+        dest = uuid4().hex
+        await self._runner.fork(thread_id, dest, run['checkpoint'], workspace)
+        try:
+            if worktree:
+                workspace = await create_worktree(workspace)
+            await self.set_workspace(dest, workspace)
+            await self._record(dest, '分支 · ' + datetime.fromisoformat(run['at']).astimezone().strftime('%m-%d %H:%M'), workspace)
+        except BaseException:
+            await self._runner.delete_thread(dest)
+            await self._workspaces.unbind(dest)
+            raise
+        return dict(thread_id=dest, workspace=workspace)
+
     async def compact(self, thread_id: str) -> CompactionInfo | None:
         """主动压缩上下文。返回 None 表示没得压（会话还短、中段不足两条）。"""
+        self._require_idle(thread_id)
         return await self._runner.compact(thread_id)
 
     async def abandon(self, thread_id: str) -> int:
@@ -316,6 +432,7 @@ class ChatService:
         前端判断"还要不要排队"读的就是它——只清图状态不刷索引，界面照样把新消息判成待确认、
         只往待发送里塞（真跑里就是这么漏的）。
         """
+        self._require_idle(thread_id)
         workspace = await self._scope_workspace(thread_id)
         count = await self._runner.abandon(thread_id, workspace)
         await self._record(thread_id, title="", workspace=workspace)   # title 空串不会覆盖已有标题（见 DAO）
@@ -402,7 +519,11 @@ class ChatService:
         跟着会话删授权，会把别的对话一起连坐。
         """
         logger.info("删除会话 thread=%s", thread_id)
+        if thread_id in self.active:
+            raise InvalidInput("运行中的会话不能删除")
         await self._runner.delete_thread(thread_id)
+        if self.runs is not None:
+            await self.runs.delete(thread_id)
         await self._index.delete(thread_id)
         await self._workspaces.unbind(thread_id)
 
