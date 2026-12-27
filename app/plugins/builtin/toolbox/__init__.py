@@ -87,6 +87,11 @@ class Toolbox(Service):
     def requires_approval(self, name: str) -> bool:
         """这次调用要不要先人工确认——**现取**审批策略（收紧类变更即时生效）。"""
         approvals = self._service_ctx.get('approvals')
+        if name in ('verify_changes', 'review_team'):
+            return True
+        tool = self.get(name)
+        if (getattr(tool, 'metadata', None) or {}).get('external'):
+            return True
         return approvals is not None and approvals.requires(name)
 
     def pre_execute(self, call: dict) -> None:

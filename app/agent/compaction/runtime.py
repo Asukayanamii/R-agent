@@ -30,7 +30,9 @@ from app.agent.compaction.policy import (
     trim_middle,
 )
 from app.agent.messages import text_of
+from app.agent.policy import exhausted
 from app.agent.prompts import build_system_prompt
+from app.agent.turn import current_turn
 
 logger = logging.getLogger(__name__)
 
@@ -80,13 +82,15 @@ async def compact_once(
     # 提示词要和 call_model 里真正发出去的是同一份：它现在含项目约定与技能索引，
     # 不带上就会拿"不含静态上下文的旧视图"比"含它的新视图"，估算偏小。
     workspace = ((config or {}).get("configurable") or {}).get("workspace")
-    prompt = build_system_prompt(workspace)
+    turn = current_turn.get()
+    prompt = None
     trigger = settings.trigger_tokens
     before = estimate(messages, state.get("usage_anchor"))
     if not state.get("usage_anchor"):
         # 没有锚点时粗估的是"消息"，而 system 提示词也是要发出去的：不补上它，
         # 后面的净收益校验就是拿"不含 system 的旧视图"比"含 system 的新视图"，
         # 短会话会被永远判成"没收益"（实测踩到过）。
+        prompt = build_system_prompt(workspace, static=turn.static.get(workspace) if turn else None)
         before += rough_tokens(prompt)
     if not force and before < trigger:
         logger.debug("未到压缩线 thread=%s 估算=%d 触发线=%d", thread_id, before, trigger)
@@ -101,6 +105,10 @@ async def compact_once(
         logger.debug("没有值得摘要的中段 thread=%s 共%d条", thread_id, len(messages))
         return {}
 
+    if turn:
+        if exhausted(turn):
+            return {}
+        turn.calls += 1
     previous = (state.get("compaction") or {}).get("summary", "")
     body = trim_middle(
         serialize(messages[floor:cut]), settings.input_chars
@@ -118,13 +126,17 @@ async def compact_once(
                 tags=[TAG],
             )
         else:
-            response = await summary_model.ainvoke(request, config=config)
+            response = await summary_model.ainvoke(request, config={
+                **(config or {}), 'tags': [*((config or {}).get('tags') or []), TAG],
+            })
     except Exception as exc:
         # 压不动不是会话的错：本轮照旧发全量，退避之后再试
         note_failure(thread_id)
         logger.warning("摘要失败，本轮不压缩 thread=%s：%s", thread_id, exc)
         return {}
 
+    if turn:
+        turn.tokens += (getattr(response, 'usage_metadata', None) or {}).get('total_tokens', 0)
     summary = text_of(response).strip()
     # 净收益校验用同口径比较：被替换掉的中段 vs 顶替它的摘要块。拿"provider 实报的前值"
     # 去比"粗估的后值"会因两边误差方向不同而误判（实测：CJK 内容下会把划算的压缩判成不划算）。
@@ -140,7 +152,7 @@ async def compact_once(
         return {}
 
     kept = [messages[0], *messages[cut:]]
-    after = estimate_view(prompt, summary, kept)
+    after = estimate_view(prompt or build_system_prompt(workspace, static=turn.static.get(workspace) if turn else None), summary, kept)
 
     note_success(thread_id)
     count = (state.get("compaction") or {}).get("count", 0) + 1

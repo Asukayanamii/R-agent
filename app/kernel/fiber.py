@@ -554,8 +554,9 @@ class Fiber:
         """卸载插件；返回可等待对象（``await fiber.dispose()`` 等待清理完成）。"""
         handle = getattr(self, '_dispose_handle', None)
         if handle is None:
-            # 根 fiber：dispose 等价于 restart
-            return spawn(self.restart())
+            # 根没有插件回调，退出时只清理已登记的资源，不触发 reload。
+            self._set_epoch(INACTIVE)
+            return spawn(self.await_())
         return handle()
 
     def restart(self) -> Awaitable[Any]:

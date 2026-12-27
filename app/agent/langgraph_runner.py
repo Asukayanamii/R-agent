@@ -13,6 +13,7 @@ Agent 执行器（LangGraph 实现）。
 import logging
 from collections.abc import AsyncIterator
 from typing import Any
+from uuid import uuid4
 
 from langchain_core.messages import HumanMessage, ToolMessage
 from langgraph.types import Command
@@ -29,6 +30,7 @@ from app.agent.messages import (
     unanswered_calls,
 )
 from app.agent.nodes import RECURSION_LIMIT
+from app.agent.turn import current_turn
 from app.harness.runtime import HarnessRuntime
 from app.common.models.entities import ThreadRecord
 from app.harness.events import (
@@ -78,11 +80,19 @@ class LangGraphRunner:
     async def stream(
         self, thread_id: str, message: str, workspace: str | None = None
     ) -> AsyncIterator[BaseModel]:
-        inputs = {"messages": [HumanMessage(content=message)]}
+        inputs = {"messages": [HumanMessage(content=message, id=uuid4().hex)]}
         config = self._config(thread_id, workspace)
         # workspace 同时是**插件作用域**：租约按它取对应那套图（工作区插件库，见 §5.1）
         async with self.runtime.lease(thread_id, scope=workspace or '') as version:
-            snapshot = await version.graph.aget_state(config)
+            turn = current_turn.get()
+            if turn and turn.initial and turn.initial[0] is version.graph:
+                snapshot = turn.initial[1]
+                turn.initial = None
+            else:
+                snapshot = await version.graph.aget_state(config)
+            if turn:
+                turn.graph = version.structure_hash
+                turn.before = ((snapshot.config or {}).get('configurable') or {}).get('checkpoint_id', '')
             for notice in self._change_notices(version, snapshot.values or {}):
                 yield notice
             async for event in self.protocol.translate(
@@ -119,6 +129,9 @@ class LangGraphRunner:
         config = self._config(thread_id, workspace)
         async with self.runtime.lease(thread_id, scope=workspace or '') as version:
             snapshot = await version.graph.aget_state(config)
+            if turn := current_turn.get():
+                turn.graph = version.structure_hash
+                turn.before = ((snapshot.config or {}).get("configurable") or {}).get("checkpoint_id", "")
             if not snapshot.interrupts:
                 # 图读不出中断有两种情况：真的没有；或者**有，但当前结构重建不出来**——
                 # 任务列表按读取图自己的节点表重建（见 runtime.checkpoint_has_interrupt 的
@@ -216,6 +229,21 @@ class LangGraphRunner:
         logger.debug("读取历史 thread=%s 消息=%d", thread_id, len(view.messages))
         return view
 
+    async def fork(self, source: str, dest: str, checkpoint: str, workspace: str):
+        """仅复制已结束步骤的对话和摘要，拒绝重放待执行的副作用。"""
+        from app.common.exceptions import InvalidInput
+
+        config = self._config(source, workspace)
+        config['configurable']['checkpoint_id'] = checkpoint
+        async with self.runtime.lease(source, scope=workspace) as version:
+            snapshot = await version.graph.aget_state(config)
+            if (not snapshot.values or snapshot.next or snapshot.interrupts
+                    or unanswered_calls(snapshot.values.get('messages', []))):
+                raise InvalidInput('只能从已完成的回合创建分支')
+            data = {key: snapshot.values[key] for key in ('messages', 'compaction', 'usage_anchor')
+                    if key in snapshot.values}
+            await version.graph.aupdate_state(self._config(dest, workspace), data, as_node='agent')
+
     async def delete_thread(self, thread_id: str) -> None:
         """
         删掉该会话的检查点。
@@ -256,6 +284,8 @@ class LangGraphRunner:
         """一次读取待确认项与悬空调用，避免同一入口重复反序列化检查点。"""
         async with self.runtime.lease(thread_id, scope=workspace or '') as version:
             snapshot = await version.graph.aget_state(self._config(thread_id, workspace))
+        if (turn := current_turn.get()) and turn.thread_id == thread_id:
+            turn.initial = version.graph, snapshot
         pending = [to_interrupt_data(item) for item in snapshot.interrupts]
         dangling = bool(unanswered_calls(snapshot.values.get("messages", [])))
         return pending, dangling
@@ -286,6 +316,7 @@ class LangGraphRunner:
                 {
                     "messages": [
                         ToolMessage(
+                            id=uuid4().hex,
                             content=INTERRUPTED_MESSAGE,
                             tool_call_id=call["id"],
                             status="error",
@@ -323,6 +354,7 @@ class LangGraphRunner:
                 {
                     "messages": [
                         ToolMessage(
+                            id=uuid4().hex,
                             content=content,
                             tool_call_id=call["id"],
                             status="error",

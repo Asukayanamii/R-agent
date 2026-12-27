@@ -1,0 +1,111 @@
+"""单个请求的运行记录。明文参数和文件原文都不进事件或指标。"""
+
+import json
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from hashlib import sha256
+from time import monotonic
+from typing import Any
+from uuid import uuid4
+
+
+@dataclass
+class Turn:
+    thread_id: str
+    route: str = "auto"
+    guidance: str = ""
+    workspace: str = ""
+    id: str = field(default_factory=lambda: uuid4().hex)
+    at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    start: float = field(default_factory=monotonic)
+    status: str = "running"
+    first_text_ms: int | None = None
+    spans: list[dict] = field(default_factory=list)
+    usage: dict = field(default_factory=dict)
+    graph: str = ""
+    before: str = ""
+    after: str = ""
+    initial: Any = None
+    pending: bool | None = None
+    changes: dict = field(default_factory=dict)
+    active: dict = field(default_factory=dict)
+    repeats: int = 0
+    seen: set = field(default_factory=set)
+    last_batch: str = ""
+    consecutive: int = 0
+    reason: str = ""
+    calls: int = 0
+    model_name: str = ""
+    tokens: int = 0
+    static: dict = field(default_factory=dict)
+    bindings: dict = field(default_factory=dict)
+
+    def ms(self):
+        return round((monotonic() - self.start) * 1000)
+
+    def begin(self, key, kind, name):
+        span = dict(kind=kind, name=name, start_ms=self.ms())
+        self.spans.append(span)
+        self.active[key] = span
+
+    def end(self, key, ok=True, **extra):
+        span = self.active.pop(key, None)
+        if span is not None:
+            span.update(duration_ms=self.ms() - span["start_ms"], ok=ok, **extra)
+
+    def observe(self, event):
+        kind, data = event.type, event.data
+        if kind == "text_delta" and self.first_text_ms is None:
+            self.first_text_ms = self.ms()
+        elif kind == "tool_start":
+            self.begin(data.id, "tool", data.name)
+            if data.name == "bash" and str(data.args.get("command", "")).lstrip().startswith(
+                "git "
+            ):
+                self.active[data.id]["git"] = True
+            signature = signature_of((data.name, data.args))
+            self.repeats += int(signature in self.seen)
+            self.seen.add(signature)
+        elif kind == "tool_end":
+            self.end(data.id, data.ok)
+        elif kind == "interrupt":
+            self.status = "pending"
+        elif kind == "error":
+            self.status = "error"
+        elif kind == "message_end":
+            self.usage = data.usage.model_dump()
+            if self.status == "running":
+                self.status = "limited" if self.reason else "done"
+
+    def report(self):
+        for key in list(self.active):
+            self.end(key, False)
+        from app.agent.policy import estimate_cost
+
+        return dict(
+            id=self.id,
+            workspace=self.workspace,
+            estimated_cost=estimate_cost(self.spans),
+            guidance=self.guidance,
+            thread_id=self.thread_id,
+            at=self.at,
+            route=self.route,
+            status=self.status,
+            reason=self.reason,
+            graph=self.graph,
+            checkpoint=self.after,
+            duration_ms=self.ms(),
+            first_text_ms=self.first_text_ms,
+            repeats=self.repeats,
+            usage=self.usage,
+            spans=self.spans,
+            model_calls=self.calls,
+        )
+
+
+def signature_of(value):
+    return sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
+
+
+current_turn: ContextVar[Turn | None] = ContextVar("current_turn", default=None)

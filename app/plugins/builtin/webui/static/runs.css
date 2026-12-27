@@ -1,0 +1,53 @@
+#modelRoute { background:var(--bg-raise); color:var(--text); font-family:inherit }
+#runPanel {
+  margin:auto; padding:0; color:var(--text); background:var(--bg-raise); font:14px var(--font);
+  width:min(960px,96vw); height:min(680px,91dvh); border:1px solid var(--border);
+  border-radius:16px; box-shadow:0 18px 80px #0003;
+}
+#runPanel[open] { display:flex; flex-direction:column }
+#runPanel::backdrop { background:#10182755 }
+#runPanel header, #runPanel .line { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+#runPanel header { padding:15px 22px; border-bottom:1px solid var(--border) }
+#runTitle { font-size:17px; letter-spacing:.04em }
+#runCount { flex:1 }
+#runPanel .runLayout { display:grid; grid-template-columns:198px minmax(0,1fr); flex:1; min-height:0 }
+#runList { background:var(--bg-side); border-right:1px solid var(--border); overflow:auto; padding:10px }
+#runDetail { overflow:auto; padding:24px 28px; overflow-wrap:anywhere }
+#runPanel button { cursor:pointer; font:inherit }
+#runPanel button:focus-visible, #modelRoute:focus-visible { outline:2px solid var(--link); outline-offset:1px }
+#runPanel button:disabled { opacity:.5; cursor:wait }
+#runList button {
+  text-align:left; background:transparent; color:inherit; width:100%; border:1px solid transparent;
+  border-radius:9px; display:grid; gap:6px; padding:12px; margin-bottom:4px;
+}
+#runList button[aria-current=true] { background:var(--bg-raise); border-color:var(--border); box-shadow:0 2px 4px #00000008 }
+#runList button:hover, #runPanel .action:hover { background:var(--bg-hover) }
+#runPanel .meta, #runCount { font:12px/1.6 var(--mono); color:var(--text-dim) }
+#runPanel .line strong { margin-right:auto; font-weight:600 }
+#runPanel .action { color:var(--text); background:var(--bg-raise); border:1px solid var(--border); border-radius:7px; padding:6px 10px; font-size:12px }
+#runPanel .action.warn { color:var(--danger) }
+#runPanel .line .duration { font:600 28px var(--mono); letter-spacing:-.05em }
+#runPanel .block { border-top:1px solid var(--border); padding-top:18px; margin-top:20px }
+#runPanel p { margin:8px 0; line-height:1.7 }
+#runAlert { padding:10px 22px; color:var(--danger); background:var(--danger-bg) }
+#runDetail .step { display:grid; grid-template-columns:minmax(90px,27%) 1fr 70px; align-items:center; gap:12px; min-height:34px; font:12px var(--mono) }
+#runDetail .step span:first-child { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+#runDetail .step span:last-child { text-align:right }
+#runDetail .track { height:100%; display:flex; align-items:center; background:repeating-linear-gradient(to right,var(--border) 0 1px,transparent 1px 25%); border-right:1px solid var(--border) }
+#runDetail .band { min-width:3px; height:10px; border-radius:3px; background:var(--link) }
+#runDetail .toolBand { background:var(--ok) }
+#runDetail .retryBand, #runDetail .summaryBand { background:var(--warn) }
+#runDetail .failedBand { background:var(--danger) }
+#runDetail .file { margin-top:16px; min-width:0 }
+#runDetail .file .diff { max-height:260px; overflow:auto; margin-top:10px }
+#runDetail .emptyRun { margin:15% auto; max-width:360px; color:var(--text-dim); text-align:center }
+#runDetail .replay { margin-top:12px; width:100%; accent-color:var(--link) }
+@media(max-width:760px) {
+  #runPanel .runLayout { grid-template-columns:1fr; grid-template-rows:auto 1fr }
+  #runList { display:flex; border-bottom:1px solid var(--border); gap:6px; padding:6px }
+  #runList button { min-width:160px; margin:0; padding:6px 10px }
+  #runDetail { padding:18px 14px }
+  #runPanel header { padding:12px }
+  .topbar { flex-wrap:wrap; height:auto; gap:4px; padding:8px }
+  .topbar .name { display:none }
+}

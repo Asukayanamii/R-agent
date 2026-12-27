@@ -1,0 +1,174 @@
+"""回合台账。保留最近 100 次及其内置文件工具快照，检查点由 LangGraph 独立管理。"""
+
+import asyncio
+import json
+
+import aiosqlite
+
+from app.agent.tools.common import redact_secrets
+from app.agent.tools.diff import build_diff
+from app.common.exceptions import InvalidInput
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS run_guidance (
+    thread_id TEXT PRIMARY KEY, advice TEXT NOT NULL, enabled INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS runs (
+    id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, report TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS runs_by_thread ON runs(thread_id);
+CREATE TABLE IF NOT EXISTS run_files (
+    run_id TEXT NOT NULL, path TEXT NOT NULL, original BLOB, updated BLOB NOT NULL,
+    decision TEXT NOT NULL DEFAULT '', PRIMARY KEY(run_id, path),
+    FOREIGN KEY(run_id) REFERENCES runs(id) ON DELETE CASCADE
+);
+"""
+
+
+class Runs:
+    def __init__(self, path):
+        self.path = path
+        self.lock = asyncio.Lock()
+
+    async def open(self):
+        self.db = await aiosqlite.connect(self.path or ":memory:")
+        await self.db.execute("PRAGMA foreign_keys=ON")
+        await self.db.executescript(SCHEMA)
+
+    async def save(self, turn):
+        report = turn.report()
+        async with self.lock:
+            if self.path and self.path != ":memory:" and turn.after:
+                rows = await self.db.execute_fetchall(
+                    "SELECT count(*),coalesce(sum(length(checkpoint)),0) FROM checkpoints "
+                    "WHERE thread_id=? AND checkpoint_ns='' AND checkpoint_id>? AND checkpoint_id<=?",
+                    (turn.thread_id, turn.before, turn.after),
+                )
+                report["checkpoints"], report["checkpoint_bytes"] = rows[0]
+            try:
+                if turn.guidance and turn.status in ("error", "limited"):
+                    previous = await self.db.execute_fetchall(
+                        "SELECT report FROM runs WHERE thread_id=? ORDER BY rowid DESC LIMIT 2",
+                        (turn.thread_id,),
+                    )
+                    if len(previous) == 2 and all(
+                        record["guidance"] == turn.guidance
+                        and record["status"] in ("error", "limited")
+                        for record in (json.loads(row[0]) for row in previous)
+                    ):
+                        cursor = await self.db.execute(
+                            "UPDATE run_guidance SET enabled=0 WHERE thread_id=? AND enabled=1 AND advice=?",
+                            (turn.thread_id, turn.guidance),
+                        )
+                        report["guidance_disabled"] = cursor.rowcount > 0
+                await self.db.execute(
+                    "INSERT INTO runs VALUES(?,?,?)", (turn.id, turn.thread_id, json.dumps(report))
+                )
+                await self.db.executemany(
+                    "INSERT INTO run_files(run_id,path,original,updated) VALUES(?,?,?,?)",
+                    [
+                        (turn.id, path, before, after)
+                        for path, (before, after) in turn.changes.items()
+                        if before != after
+                    ],
+                )
+                await self.db.execute(
+                    "DELETE FROM runs WHERE thread_id=? AND rowid NOT IN "
+                    "(SELECT rowid FROM runs WHERE thread_id=? ORDER BY rowid DESC LIMIT 100)",
+                    (turn.thread_id, turn.thread_id),
+                )
+                await self.db.commit()
+            except BaseException:
+                await self.db.rollback()
+                raise
+
+    async def list(self, thread_id):
+        async with self.lock:
+            rows = await self.db.execute_fetchall(
+                "SELECT report FROM runs WHERE thread_id=? ORDER BY rowid DESC", (thread_id,)
+            )
+            files = await self.db.execute_fetchall(
+                "SELECT f.run_id,f.path,f.decision FROM run_files f JOIN runs r ON r.id=f.run_id "
+                "WHERE r.thread_id=?",
+                (thread_id,),
+            )
+        reports = [json.loads(row[0]) for row in rows]
+        by_id = {r["id"]: r for r in reports}
+        for key, path, decision in files:
+            by_id[key].setdefault("files", []).append(dict(path=path, decision=decision))
+        return reports
+
+    async def files(self, thread_id, key):
+        return await self.db.execute_fetchall(
+            "SELECT f.path,f.original,f.updated,f.decision FROM run_files f JOIN runs r "
+            "ON r.id=f.run_id WHERE r.thread_id=? AND f.run_id=?",
+            (thread_id, key),
+        )
+
+    async def diff(self, thread_id, key):
+        async with self.lock:
+            rows = await self.files(thread_id, key)
+
+        def render():
+            def text(blob):
+                return redact_secrets((blob or b"").decode("utf8", "replace"))
+
+            return [
+                dict(
+                    path=path,
+                    created=before is None,
+                    decision=decision,
+                    diff=build_diff(text(before), text(after)),
+                )
+                for path, before, after, decision in rows
+            ]
+
+        return await asyncio.to_thread(render)
+
+    async def decide(self, thread_id, key, path, action, workspace):
+        from app.agent.tools.changes import restore
+
+        async with self.lock:
+            record = await self.db.execute_fetchall(
+                "SELECT report FROM runs WHERE thread_id=? AND id=?", (thread_id, key)
+            )
+            if not record or json.loads(record[0][0]).get("workspace") != str(workspace):
+                raise InvalidInput("找不到运行记录或工作区已变更")
+            rows = [
+                row
+                for row in await self.files(thread_id, key)
+                if not row[3] and (path is None or row[0] == path)
+            ]
+            if not rows:
+                raise InvalidInput("没有待处理的变更")
+            if action == "undo":
+                await asyncio.to_thread(restore, workspace, rows)
+            elif action != "accept":
+                raise InvalidInput("未知的变更操作")
+            await self.db.executemany(
+                "UPDATE run_files SET decision=? WHERE run_id=? AND path=?",
+                [(action, key, row[0]) for row in rows],
+            )
+            await self.db.commit()
+            return len(rows)
+
+    async def guidance(self, thread_id):
+        async with self.lock:
+            rows = await self.db.execute_fetchall(
+                "SELECT advice FROM run_guidance WHERE thread_id=? AND enabled=1", (thread_id,)
+            )
+            return rows[0][0] if rows else ""
+
+    async def set_guidance(self, thread_id, advice):
+        async with self.lock:
+            await self.db.execute(
+                "INSERT OR REPLACE INTO run_guidance VALUES (?,?,?)",
+                (thread_id, advice, bool(advice)),
+            )
+            await self.db.commit()
+
+    async def delete(self, thread_id):
+        async with self.lock:
+            await self.db.execute("DELETE FROM run_guidance WHERE thread_id=?", (thread_id,))
+            await self.db.execute("DELETE FROM runs WHERE thread_id=?", (thread_id,))
+            await self.db.commit()

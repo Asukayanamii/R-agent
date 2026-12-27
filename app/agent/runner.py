@@ -75,6 +75,10 @@ class AgentRunner(Protocol):
         """
         ...
 
+    async def fork(self, source: str, dest: str, checkpoint: str, workspace: str) -> None:
+        """从指定回合恢复对话上下文到全新的线程。"""
+        ...
+
     async def delete_thread(self, thread_id: str) -> None:
         """
         删除该会话在存储里的全部状态，不可恢复。
@@ -163,6 +167,10 @@ class StubRunner:
     async def history(self, thread_id: str) -> HistoryView:
         """内存实现没有压缩这回事：分界恒为 None。"""
         return HistoryView(messages=list(self._history.get(thread_id, [])))
+
+    async def fork(self, source: str, dest: str, checkpoint: str, workspace: str) -> None:
+        from app.common.exceptions import InvalidInput
+        raise InvalidInput("桩模式没有可供分支的持久化检查点")
 
     async def delete_thread(self, thread_id: str) -> None:
         self._pending.pop(thread_id, None)

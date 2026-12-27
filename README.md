@@ -2,16 +2,19 @@
 
 基于 **LangGraph**（执行图）与内联 **Cordis**（装配图）架构的可扩展 Agent 后端与桌面 / Web 调试平台。FastAPI 提供 SSE 流式接口，事件协议与图结构解耦，支持工作区级插件热插拔、Agent 自改图与批量原子化工具调用。
 
-> **设计定位**：由上游 [my_agent](https://github.com/Asukayanamii/my_agent) 演进而来，现已将插件内核（`app/kernel/`）、图装配与版本管理（`app/harness/`）及 **15 个内置插件**完整落地——一切核心能力（骨架、协议、工具箱、模型、重试、存储、沙箱、压缩、审批、前端等）均以同级插件形态装配。
+> **设计定位**：由上游 [my_agent](https://github.com/Asukayanamii/my_agent) 演进而来，现已将插件内核（`app/kernel/`）、图装配与版本管理（`app/harness/`）及 **16 个内置插件**完整落地——一切核心能力（骨架、协议、工具箱、模型、重试、存储、沙箱、压缩、审批、前端等）均以同级插件形态装配。
 
 ---
 
 ## 核心特性
 
+* **[运行记录与工作区工具](docs/运行记录与工作区工具.md)** 支持按步骤查看模型与工具耗时、缓存用量、文件差异，接受或撤销内置文件改动，从已完成的回合新建分支。Git 摘要、符号定位、校验和并行审查可组合使用。
+* **长会话存储优化** 默认折叠未挂载的空锚点，按增量记录消息并定期保存快照。运行 `python -m benchmarks.turns --compare` 可在临时库中复现对照。
+
 * **执行图 × 装配图分离**：LangGraph 负责状态通道、检查点与 `interrupt`/`resume`；Cordis 内核负责依赖注入（`inject`）、契约校验（`provides`/`requires`）与可逆生命周期（卸载即撤销）。
 * **5 锚点固定骨架 + 回合边界热切换**：图骨架由 `builtin/loop` 声明（`stamp → [entry] → compact → [pre_model] → agent → [post_model] → tools / finish`），插件片段挂在锚点上并在**下一个回合边界**原子换图，进行中的回合不受影响；节点连炸 3 次自动熔断摘出。
 * **两级插件库与 Agent 自改图**：支持全局库（装载即信任）与工作区库（首次需人工确认持久化到 `.r-agent/plugins.json`），支持 `.json` 纯声明片段与 `.py` 可编程插件，1 秒内容指纹热重载（`.py` 服务重载自动标记重合成）；Agent 可通过 `inspect_graph`、`add_fragment`、`install_plugin`（写前自动 AST 静态预检）自主扩展能力。
-* **低往返原子工具 + 并行执行**：内置 8 个文件/命令工具 + `builtin/atomic_tools`（`read_many`、`edit_many`）将多次读写压缩为单轮模型往返；同轮多工具异步并发、`grep`/`find` 工作线程防阻塞、出口自动密钥遮蔽、编辑工具返回结构化行级 `diff`。
+* **低往返原子工具 + 并行执行**：内置 8 个文件/命令工具 + `builtin/atomic_tools`（`read_many`、`edit_many`、`apply_patch`）将多次读写压缩为单轮模型往返；同轮多工具异步并发、`grep`/`find` 工作线程防阻塞、出口自动密钥遮蔽、编辑工具返回结构化行级 `diff`。
 * **工程级上下文压缩与分类重试**：头+摘要+尾三段式无损视图压缩（检查点保留完整历史），配合错误分类指数退避重试与流停顿看门狗。
 * **工作区沙箱与多前端资产路由**：权限边界按工作区隔离（禁区硬阻断 + 越界弹确认卡 + `bash` 独立提示）；支持 `ctx.assets.mount` 动态挂载多套前端，Web 与 PyInstaller 桌面端共用界面，支持插件可视化管理面板。
 
@@ -69,7 +72,7 @@ START → stamp → [entry] → compact → [pre_model] → agent → [post_mode
 
 > 默认导出的结构图见 [docs/graph.mmd](docs/graph.mmd)（由 `python -m app.harness` 生成），深度内核机制与契约设计见 [docs/插件内核设计.md](docs/插件内核设计.md)。
 
-### 15 个内置插件（`app/plugins/builtin/`）
+### 16 个内置插件（`app/plugins/builtin/`）
 
 | 类别 | 插件 | 职责 |
 | --- | --- | --- |
@@ -78,8 +81,9 @@ START → stamp → [entry] → compact → [pre_model] → agent → [post_mode
 | | `toolbox` | 工具注册表与能力快照（运行期增删工具即时生效，卸载还原被顶替工具） |
 | | `model` | 提供 `model` 与带 `max_tokens` 上限的 `summary_model` 适配器 |
 | | `retry` | 模型调用错误分类、指数退避重试与吐字探针 |
-| | `store` | SQLite 检查点（`AsyncSqliteSaver`）、会话索引、工作区归属与图版本审计表 |
-| **可选（可停用/卸载）** | `atomic_tools` | 批量工具 `read_many`、`edit_many`（最多 40 条/批，减少模型往返） |
+| | `store` | SQLite 检查点（`AsyncSqliteSaver`）、会话索引、工作区归属、运行记录与图版本审计表 |
+| **可选（可停用/卸载）** | `atomic_tools` | 批量工具 `read_many`、`edit_many`、`apply_patch`（最多 40 条/批，减少模型往返） |
+| | `project` | 工作区 Git 摘要、符号索引、校验流程和并行只读审查 |
 | | `graph_tools` | 自改图工具：`inspect_graph`、`add_fragment`、`install_plugin`（含写前预检） |
 | | `compaction` | 头+摘要+尾三段式自动压缩节点（及 `/compact` 手动触发） |
 | | `context` | 按工作区注入 `AGENTS.md` / `CLAUDE.md` 与技能索引 |
@@ -102,7 +106,7 @@ START → stamp → [entry] → compact → [pre_model] → agent → [post_mode
 
 ### 工具与沙箱
 
-* **基础工具**：`read`、`write`、`edit`、`ls`、`find`、`grep`、`bash`、`get_current_time`，配合 `read_many`、`edit_many` 与自改图工具，单次输出上限为 `50KB / 2000 行`（截断必明示丢弃量）。
+* **基础工具**：`read`、`write`、`edit`、`ls`、`find`、`grep`、`bash`、`get_current_time`，配合 `read_many`、`edit_many`、`apply_patch` 与自改图工具，单次输出上限为 `50KB / 2000 行`（截断必明示丢弃量）。
 * **差异与遮蔽**：`edit` 和单文件 `edit_many` 通过 `ToolMessage.artifact` 输出结构化差异供界面渲染（不占提示词）；所有工具出口统一过密钥遮蔽（按环境变量名 `*_KEY` / `*_TOKEN` / `*_SECRET` 等脱敏）。
 * **路径沙箱**：工作区内直接放行；`SKILLS_DIR` 等受信只读根允许只读；`.env`、`*.pem`、`*.key`、`*id_rsa*`、`.git/`、`data/` 属于硬阻断禁区（永不提示）；越界访问弹出 4 选项确认卡（拒绝 / 本次运行 / 本工作区 / 全局记住）。*注：`bash` 工作目录固定为工作区根，但进程内沙箱不限制 shell 内部跳转。*
 
@@ -165,7 +169,7 @@ app/
   kernel/     L0 通用插件内核   内联 Cordis 内核（零 app.* 依赖，可整体迁出）
   harness/    L1 图装配层       片段契约、合成器、版本账本、合成报告、动态资产表、事件词汇表
   agent/      L2 执行运行时     节点、LangGraphRunner、工具集、沙箱、压缩、技能与约定发现
-  plugins/    L3 插件层         builtin/ 下 15 个内置插件 + discover 两级插件发现器
+  plugins/    L3 插件层         builtin/ 下 16 个内置插件 + discover 两级插件发现器
   web/        L4 Web 宿主       api（表现）→ service（业务）→ handler（非流式异常出口）
   common/     L0 共享叶子       config / exceptions / models（零 app.* 内部依赖）
   main.py / desktop.py / container.py   应用入口与装配根

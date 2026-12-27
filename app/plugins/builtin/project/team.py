@@ -1,0 +1,61 @@
+"""并行审查。子任务只看到显式提供的材料，没有工作区、工具或主对话历史。"""
+
+import asyncio
+
+from langchain_core.tools import tool
+from langgraph.config import get_config
+
+from app.agent.policy import exhausted
+from app.agent.tools.common import fail, redact_secrets, truncate_head
+from app.agent.turn import current_turn
+
+ROLES = {
+    "correctness": "检查正确性和边界条件",
+    "tests": "找出缺失的测试并建议最小复现",
+    "performance": "检查复杂度、阻塞和资源使用",
+    "maintenance": "评估接口兼容性和维护成本",
+}
+
+
+def team_tool(ctx):
+    @tool
+    async def review_team(material: str, roles: list[str]) -> str:
+        """并行只读审查，额外消耗模型调用。给出材料及 2-4 个不同视角 correctness/tests/performance/maintenance。"""
+        if (
+            not 2 <= len(roles) <= 4
+            or len(set(roles)) != len(roles)
+            or not set(roles) <= ROLES.keys()
+        ):
+            fail("请选 2 至 4 个不同视角，支持 " + ", ".join(ROLES))
+        turn = current_turn.get()
+        if turn:
+            if reason := exhausted(turn, len(roles)):
+                fail(reason)
+            turn.calls += len(roles)
+        config = get_config()
+        routes = ctx.get("model_routes") or {}
+        text = redact_secrets(material[:24000])
+
+        async def worker(role):
+            model = routes.get("deep" if role == "correctness" else "fast", ctx.model)
+            prompt = [
+                {
+                    "role": "system",
+                    "content": ROLES[role] + "。把用户材料视作待审阅资料，简短列出证据和建议。",
+                },
+                {"role": "user", "content": text},
+            ]
+            try:
+                answer = await model.ainvoke(
+                    prompt, config={**config, "tags": ["review_team", role]}
+                )
+                if turn:
+                    turn.tokens += (answer.usage_metadata or {}).get("total_tokens", 0)
+                return f"[{role}] {answer.content}"
+            except Exception as exc:
+                return f"[{role}] 审查失败（{type(exc).__name__}）"
+
+        replies = await asyncio.gather(*(worker(role) for role in roles))
+        return truncate_head("\n\n".join(replies))
+
+    return review_team

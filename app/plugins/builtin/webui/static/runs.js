@@ -1,0 +1,178 @@
+/* 运行记录只回放已保存的时序，时间轴和分支都不会重新执行工具。 */
+(() => {
+  const $ = id => document.getElementById(id);
+  const panel = $("runPanel"), detail = $("runDetail"), nav = $("runList"), notice = $("runAlert");
+  const labels = {done:"已完成", pending:"待确认", limited:"已暂停", cancelled:"已取消", error:"失败"};
+  const ms = n => n < 1000 ? n + " ms" : (n / 1000).toFixed(2) + " s";
+  const percent = (n,d) => d ? Math.round(100 * n / d) + "%" : "—";
+  let session, generation = 0;
+  function showError(error) {
+    notice.textContent = error.message || String(error);
+    notice.hidden = false;
+  }
+  async function request(path, payload) {
+    const response = await fetch("/chat/runs" + path, payload ? {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({thread_id:session, ...payload})
+    } : {});
+    const body = await response.json();
+    if (!response.ok || body.code) throw Error(body.message || "操作失败");
+    return body.data;
+  }
+  function button(text, work, cls = "action") {
+    const b = el("button", cls, text);
+    b.onclick = async () => {
+      notice.hidden = true;
+      b.disabled = true;
+      try { await work(); } catch (error) { showError(error); }
+      finally { b.disabled = false; }
+    };
+    return b;
+  }
+  function row(title, ...items) {
+    const r = el("div", "line");
+    r.append(el("strong", "", title), ...items);
+    return r;
+  }
+  function block(name, ...items) {
+    const box = el("div", "block");
+    box.append(row(name, ...items));
+    detail.append(box);
+    return box;
+  }
+  const meta = text => el("p", "meta", text);
+  function confirmAction(label, message, action) {
+    const line = row(message, button("取消", () => line.remove()),
+      button("确认" + label, async () => { await action(); line.remove(); }, "action warn"));
+    notice.hidden = false;
+    notice.replaceChildren(line);
+  }
+  function timeline(run) {
+    const spans = run.spans;
+    const box = block("执行时间线", el("span","meta","模型 · 蓝　工具 · 绿　重试 / 摘要 · 黄"));
+    if (!spans.length) return box.append(meta("本轮没有记录到执行步骤。"));
+    const rows = [];
+    for (const s of spans) {
+      const line = el("div","step");
+      const track = el("div","track");
+      const bar = el("div","band " + (s.ok ? s.kind : "failed") + "Band");
+      const scale = Math.max(1, run.duration_ms);
+      bar.style.marginLeft = (100 * s.start_ms / scale) + "%";
+      bar.style.width = (100 * s.duration_ms / scale) + "%";
+      track.append(bar);
+      line.title = s.name + " · +" + ms(s.start_ms) + (s.ok ? "" : " · 未完成") +
+        (s.ttft_ms != null ? " · 首片 " + ms(s.ttft_ms) : "") +
+        (s.input_tokens ? " · 输入 " + s.input_tokens + " · 输出 " + s.output_tokens : "");
+      line.append(el("span","",s.name), track, el("span","",ms(s.duration_ms)));
+      rows.push(line);
+      box.append(line);
+    }
+    const slider = el("input","replay");
+    slider.type = "range";
+    slider.min = 1; slider.max = spans.length; slider.value = spans.length;
+    slider.setAttribute("aria-label", "回放到指定步骤");
+    const caption = meta("");
+    slider.oninput = () => {
+      rows.forEach((line,i) => line.style.opacity = i < slider.value ? 1 : .18);
+      caption.textContent = "回放 " + slider.value + "/" + spans.length + "　" + rows[slider.value - 1].title;
+    };
+    slider.oninput();
+    box.append(slider, caption);
+  }
+  async function files(run, stamp) {
+    if (!run.files?.length) return;
+    const box = block("文件变更");
+    function action(path, undo) {
+      const name = undo ? "撤销" : "接受";
+      return button(name + (path ? "" : "全部"), () => {
+        const commit = async () => {
+          await request("/files", {run_id:run.id, path, action:undo ? "undo" : "accept"});
+          await refresh(run.id);
+        };
+        confirmAction(name, (path || "本轮未处理的全部文件") +
+          (undo ? " 将恢复到修改前，后续改动会阻止撤销。" : " 将保留当前版本，之后无法从这里撤销。"), commit);
+      }, undo ? "action warn" : "action");
+    }
+    if (run.files.some(f => !f.decision)) box.firstChild.append(action(null,false), action(null,true));
+    box.append(meta("仅含工作区内置文件工具的变更。命令和外部工具的写入不在此列。"));
+    const changes = await request("/diff?" + new URLSearchParams({thread_id:session,run_id:run.id}));
+    if (generation !== stamp) return;
+    for (const f of changes) {
+      const card = el("div","file");
+      const heading = row(f.path);
+      if (f.decision) heading.append(meta(f.decision === "undo" ? "已撤销" : "已接受"));
+      else heading.append(action(f.path,false), action(f.path,true));
+      card.append(heading, renderDiff(f.diff) || meta(f.created ? "新增文件" : "未显示文本差异"));
+      box.append(card);
+    }
+  }
+  function evaluation(data) {
+    const e = data.evaluation, active = data.guidance;
+    const box = block("策略评估");
+    box.append(meta("历史基线　Git 命令 " + e.git + "　单次读取 " + e.reads + "　重复调用 " + e.repeats));
+    const describe = r => r.count + " 轮 · 中位 " + r.calls + " 次模型调用 · " + ms(r.ms) + " · 异常 " + r.errors;
+    if (e.before) box.append(meta("默认　" + describe(e.before)));
+    if (e.after) box.append(meta("启用　" + describe(e.after)));
+    box.append(el("p","", active || e.proposal || "当前没有重复调用或集中查询需要调整。"));
+    if (active || e.proposal) box.append(button(active ? "停用本会话建议" : "本会话采用建议", async () => {
+      await request("/guidance",{enable:!active});
+      await refresh();
+    }));
+    if (active && active === e.proposal) {
+      box.append(button("保存为工作区技能", () => confirmAction("保存",
+        "将当前建议写入 .r-agent/skills，技能仅供手动调用。", async () => {
+          const saved = await request("/skill", {});
+          box.append(meta("已保存 " + saved.path + "　调用 /skill:" + saved.name));
+        })));
+    }
+  }
+  async function refresh(selected) {
+    const stamp = ++generation;
+    notice.hidden = true;
+    nav.replaceChildren(); detail.replaceChildren(meta("正在读取…"));
+    const data = session ? await request("?"+new URLSearchParams({thread_id:session})) : {runs:[]};
+    if (stamp !== generation) return;
+    $("runCount").textContent = data.runs.length + " 轮";
+    detail.replaceChildren();
+    if (!data.runs.length) {
+      detail.append(el("p","emptyRun","发送一条消息后，可以在这里查看耗时、模型用量和文件变更。历史版本的会话从下一轮开始记录。"));
+      return;
+    }
+    const run = data.runs.find(r => r.id === selected) || data.runs[0];
+    for (const r of data.runs) {
+      const b = button(new Date(r.at).toLocaleString("zh-CN",{hour12:false}), () => refresh(r.id),"");
+      b.append(el("span","meta",labels[r.status] + " · " + ms(r.duration_ms)));
+      b.setAttribute("aria-current", String(run === r));
+      nav.append(b);
+    }
+    const u = run.usage;
+    const header = row(labels[run.status], el("span","duration",ms(run.duration_ms)));
+    detail.append(header, meta("模型 " + run.model_calls + " 次　首次正文 " + (run.first_text_ms == null ? "—" : ms(run.first_text_ms)) +
+       "　重复工具 " + run.repeats + " 次"), meta("输入 " + (u.input_tokens || 0) + "　输出 " + (u.output_tokens || 0) +
+       "　缓存 " + percent(u.cached_tokens,u.input_tokens) + (run.estimated_cost == null ? "" : "　估算费用 " + run.estimated_cost)));
+    if (run.checkpoints != null) detail.append(meta("检查点 " + run.checkpoints + " 个　" +
+       (run.checkpoint_bytes/1024).toFixed(1) + " KiB　图版本 " + run.graph.slice(0,12)));
+    if (run.guidance_disabled) detail.append(meta("连续三次失败或达到限制，本会话的建议已自动停用。"));
+    if (run.reason) detail.append(el("p","",run.reason));
+    timeline(run);
+    if (run.status === "done" && run.checkpoint) {
+      const branch = async worktree => {
+        const next = await request("/branch",{run_id:run.id, worktree});
+        panel.close(); await loadThreads(); await openThread(next.thread_id);
+      };
+      block("从本轮继续", button("新建会话分支", () => branch(false)),
+        button("在独立工作树中继续", () => confirmAction("创建", "将从 Git HEAD 在同级目录新建独立工作树，不复制未提交更改。", () => branch(true))));
+    }
+    await files(run, stamp);
+    if (generation === stamp) evaluation(data);
+    detail.scrollTop = 0;
+  }
+  $("runsBtn").onclick = () => {
+    session = threadId;
+    panel.showModal();
+    refresh().catch(showError);
+  };
+  $("runRefresh").onclick = () => refresh().catch(showError);
+  $("runClose").onclick = () => panel.close();
+  panel.onclose = () => ++generation;
+})();

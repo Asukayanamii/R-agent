@@ -28,6 +28,7 @@ from typing import Any
 from langchain_core.callbacks import BaseCallbackHandler
 
 from app.kernel import Schema, Service
+from app.agent.turn import current_turn
 
 PLUGIN_ID = 'builtin/retry'
 
@@ -333,7 +334,12 @@ async def ainvoke_with_retry(
                 thread_id,
                 exc,
             )
+            turn = current_turn.get()
+            if turn:
+                turn.begin('retry', 'retry', label)
             await _sleep(delay)
+            if turn:
+                turn.end('retry')
 
 
 class Config(Schema):
