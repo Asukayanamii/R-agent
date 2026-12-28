@@ -62,9 +62,11 @@ def test_notes_and_scheduling(tmp_path, app):
 def test_memory_is_opt_in_and_scoped(app, tmp_path, monkeypatch):
     observed = []
     generate = LocalModel._agenerate
+
     async def record(self, messages, **kwargs):
         observed.append(messages[0].content)
         return await generate(self, messages, **kwargs)
+
     monkeypatch.setattr(LocalModel, "_agenerate", record)
     with TestClient(app) as client:
         note = dict(workspace=str(tmp_path), category="架构", body="sample-memory-unique")
@@ -73,6 +75,60 @@ def test_memory_is_opt_in_and_scoped(app, tmp_path, monkeypatch):
             if i == 2:
                 client.post("/chat/tasks/notes", json={**note, "id": key, "enabled": False})
             session = {"thread_id": str(i)}
-            client.put("/chat/workspace", json={**session, "path":str(root)})
-            client.post("/chat/stream",json={**session,"message":"hi"})
+            client.put("/chat/workspace", json={**session, "path": str(root)})
+            client.post("/chat/stream", json={**session, "message": "hi"})
         assert [note["body"] in s for s in observed] == [True, False, False]
+
+
+@pytest.mark.anyio
+async def test_two_background_slots_and_serial_roots(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+
+    from app.web.service.task_center import TaskCenter
+
+    service = SimpleNamespace(runs=SimpleNamespace(path=":memory:"))
+    center = TaskCenter(service)
+    done = asyncio.Event()
+    entered = asyncio.Event()
+    started = []
+
+    async def run(row):
+        started.append(row["goal"])
+        if len(started) == 2:
+            entered.set()
+        await done.wait()
+
+    center.execute = run
+    await center.start()
+    try:
+        await center.enqueue(tmp_path, "A")
+        await center.enqueue(tmp_path, "B")
+        await center.enqueue(tmp_path.parent, "C")
+        await asyncio.wait_for(entered.wait(), 3)
+        assert started == ["A", "C"]
+        done.set()
+        for _ in range(100):
+            if len(started) == 3:
+                break
+            await asyncio.sleep(0.02)
+        assert started == ["A", "C", "B"]
+    finally:
+        await center.stop()
+
+
+def test_failure_analysis():
+    from app.agent.policy import evaluate
+    from app.agent.turn import Turn
+
+    a = Turn("x", status="partial", spans=[{"kind": "tool", "name": "read", "ok": False}])
+    data = evaluate(
+        [
+            a.report(),
+            a.report(),
+            Turn("x", status="done", guidance="a").report(),
+            Turn("x", status="done", guidance="b").report(),
+        ]
+    )
+    assert data["failures"]["工具未完成"] == 2 and "审批" in data["proposal"]
+    assert len(data["cohorts"]) == 2

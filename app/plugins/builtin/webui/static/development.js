@@ -12,11 +12,20 @@
         await api("/flows/new",{workspace:workspace(),goal:goal.value,confirm:true});
         goal.value="";await refresh();
       },"primary");
-      editor.append(goal,row(create),el("small","","从干净的目标分支启动。GitHub 需配置 AGENT_GITHUB=1 和 gh。发布前请在独立工作树核对实际变更。"));
+      const team=button("本地并行开发",async()=>{
+        const goals=goal.value.split("\n").map(g=>g.trim()).filter(Boolean);
+        if(!goals.length || goals.length>4)throw Error("请每行填写一个目标，最多四项");
+        if(!confirm("为 "+goals.length+" 个目标分别创建本地分支与工作树，并启动开发？"))return;
+        await api("/flows/team",{workspace:workspace(),goals,confirm:true});
+        goal.value="";await refresh();
+      });
+      editor.append(goal,row(team,create),el("small","","本地模式每行一个独立目标，最多四项，同时开发两项。原工作区只在确认合并后更新。"),el("small","","从干净的目标分支启动。GitHub 需配置 AGENT_GITHUB=1 和 gh。发布前请在独立工作树核对实际变更。"));
     },
     draw(item){
       const card=el("article"), actions=row(), base="https://github.com/"+item.repo;
       const head=row(el("span","state",phases[item.phase]),el("small","",labels[item.status]||""));
+      if(item.verdict)head.append(el("span","state",item.verdict==="PASS"?"审查通过":"需修复"));
+      if(!item.repo)head.append(el("small","","本地 · "+item.branch));
       if(item.issue)head.append(link(base+"/issues/"+item.issue,"Issue #"+item.issue));
       if(item.pr)head.append(link(base+"/pull/"+item.pr,"PR #"+item.pr));
       card.append(head,el("p","",item.goal),el("small","",item.path));
@@ -31,8 +40,9 @@
           actions.append(act("继续开发","repair","将反馈交给新的开发会话？"));
         if(["develop","failed","review"].includes(item.phase))
           actions.append(act("测试并审查","verify","暂存此工作树变更、运行项目测试脚本并将差异发送给审查模型？"));
-        if(item.phase==="committed" || (item.phase==="review" && item.status==="done"))
-          actions.append(act("提交并发布 PR","publish","已检查所有变更，同意推送到 "+item.repo+" 并发布 PR？"));
+        if(item.phase==="committed" || (item.phase==="review" && item.status==="done" && item.verdict==="PASS"))
+          actions.append(item.repo ? act("提交并发布 PR","publish","已检查所有变更，同意推送到 "+item.repo+" 并发布 PR？")
+            : act("本地合并","integrate","已核对差异，同意提交并快进 "+item.base+"？如果基线已前移，会先在独立工作树合并并重新执行测试。"));
         if(item.phase==="pr")actions.append(act("自审并合并","merge","确认已人工自审，发布审查留言并合并至 "+item.base+"？"));
       }
       card.append(actions);return card;

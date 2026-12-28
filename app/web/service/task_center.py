@@ -27,6 +27,7 @@ class TaskCenter:
     def __init__(self, service):
         self.service = service
         self.gates = {}
+        self.busy_roots = {}
         self.running = {}
         self.wake = asyncio.Event()
 
@@ -45,6 +46,7 @@ class TaskCenter:
         UPDATE jobs SET status='interrupted' WHERE status IN ('running','paused');
         """)
         from .development import Development
+
         self.dev = Development(self)
         await self.dev.setup()
         self.worker = asyncio.create_task(self.schedule())
@@ -141,8 +143,10 @@ class TaskCenter:
             view = await self.service.history(turn.thread_id)
             if view.messages and view.messages[-1].role == "assistant":
                 verdict = view.messages[-1].content.strip().partition("\n")[0].strip()
-                await self.db.execute("UPDATE reviews SET verdict=? WHERE job=? AND verdict=''",
-                    ("PASS" if verdict=="PASS" else "FIX",turn.thread_id))
+                await self.db.execute(
+                    "UPDATE reviews SET verdict=? WHERE job=? AND verdict=''",
+                    ("PASS" if verdict == "PASS" else "FIX", turn.thread_id),
+                )
         await self.db.execute(
             "UPDATE jobs SET status=? WHERE id=? AND status IN ('running','paused','pending','interrupted')",
             (turn.status, turn.thread_id),
@@ -152,10 +156,11 @@ class TaskCenter:
         while True:
             self.wake.clear()
             try:
-                if not self.running:
+                if len(self.running) < 2:
                     rows = await self.rows(
-                        "SELECT * FROM jobs WHERE status='queued' AND due<=? ORDER BY due,created LIMIT 1",
+                        "SELECT * FROM jobs WHERE status='queued' AND due<=? AND root<>? ORDER BY due,created LIMIT 1",
                         time(),
+                        next(iter(self.busy_roots.values()), ""),
                     )
                     if rows:
                         row = rows[0]
@@ -165,10 +170,12 @@ class TaskCenter:
                             (key,),
                         )
                         if changed.rowcount:
+                            self.busy_roots[key] = row["root"]
                             gate = self.gates[key] = asyncio.Event()
                             gate.set()
                             task = self.running[key] = asyncio.create_task(self.execute(row))
                             task.add_done_callback(lambda t, k=key: self.release(k))
+                            continue
                 await asyncio.wait_for(self.wake.wait(), timeout=1)
             except TimeoutError:
                 pass
@@ -177,6 +184,7 @@ class TaskCenter:
                 await asyncio.sleep(2)
 
     def release(self, key):
+        self.busy_roots.pop(key, None)
         self.running.pop(key, None)
         self.gates.pop(key, None)
         self.wake.set()

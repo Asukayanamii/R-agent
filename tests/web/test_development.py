@@ -109,3 +109,48 @@ async def test_develop(tmp_path, monkeypatch):
         assert (root / "file.py").read_text() == "x=1\n"
     finally:
         await center.stop()
+
+
+async def test_parallel_branches_and_conflicts(tmp_path, monkeypatch):
+    root = tmp_path / "demo"
+    git = repo(root)
+    from app.web.service.task_center import root_of
+
+    center = TaskCenter(SimpleNamespace(runs=SimpleNamespace(path=":memory:")))
+    await center.start()
+    center.worker.cancel()
+    await asyncio.gather(center.worker, return_exceptions=True)
+    devs = center.dev
+    checked = []
+
+    async def verify(p):
+        checked.append(((p / "file.py").read_text(), (p / "other.py").exists()))
+        return [dict(command=["pytest"])]
+
+    monkeypatch.setattr(dev, "verify", verify)
+    monkeypatch.setenv("AGENT_GITHUB", "0")
+    try:
+        tasks = []
+        for goal, filename, value in [
+            ("first", "file.py", "x=2"),
+            ("second", "other.py", "y=1"),
+            ("conflict", "file.py", "x=3"),
+        ]:
+            f = await devs.create(root_of(root), goal, local=True)
+            (Path(f["path"]) / filename).write_text(value + "\n")
+            await center.db.execute("UPDATE jobs SET status='done'")
+            await devs.advance(f["id"], "verify")
+            tasks.append(f["id"])
+        await center.db.execute("UPDATE jobs SET status='done'")
+        await center.db.execute("UPDATE reviews SET verdict='PASS'")
+        assert len(checked) == 3 and (root / "file.py").read_text() == "x=1\n"
+        for key in tasks[:2]:
+            assert (await devs.advance(key, "integrate"))["phase"] == "merged"
+        assert len(checked) == 4 and checked[-1] == ("x=2\n", True)
+        before = git("rev-parse", "HEAD")
+        with pytest.raises(InvalidInput):
+            await devs.advance(tasks[2], "integrate")
+        assert git("rev-parse", "HEAD") == before and not git("status", "--porcelain")
+        assert (root / "file.py").read_text() == "x=2\n"
+    finally:
+        await center.stop()

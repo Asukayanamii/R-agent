@@ -29,6 +29,12 @@ class Goal(BaseModel):
     confirm: Literal[True]
 
 
+class Team(BaseModel):
+    workspace: str
+    goals: list[str] = Field(min_length=1, max_length=4)
+    confirm: Literal[True]
+
+
 class Approval(BaseModel):
     confirm: Literal[True]
 
@@ -63,6 +69,18 @@ def task_routes(get_service):
             )
         )
 
+    @router.post("/flows/team")
+    async def team(data: Team):
+        root = root_of(data.workspace)
+        goals = [g.strip() for g in data.goals]
+        if len(set(goals)) != len(goals) or any(not g or len(g) > 2000 for g in goals):
+            from app.common.exceptions import InvalidInput
+
+            raise InvalidInput("每个独立目标不超过 2000 字，不能留空或重复")
+        return Result.success(
+            data=[await get_service().center.dev.create(root, g, local=True) for g in goals]
+        )
+
     @router.post("/flows/new")
     async def develop(data: Goal):
         return Result.success(
@@ -71,7 +89,9 @@ def task_routes(get_service):
 
     @router.post("/flows/{key}/{action}")
     async def advance(
-        key: str, action: Literal["verify", "repair", "publish", "merge"], data: Approval
+        key: str,
+        action: Literal["verify", "repair", "publish", "merge", "integrate"],
+        data: Approval,
     ):
         return Result.success(data=await get_service().center.dev.advance(key, action))
 
