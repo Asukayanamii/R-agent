@@ -23,6 +23,7 @@ from app.agent.messages import usable_compaction
 from app.agent.prompts import build_system_prompt
 from app.agent.usage import cache_read_tokens
 from app.agent.turn import current_turn
+from app.agent import prompt_view
 from app.agent.policy import choose, exhausted, repeated
 import os
 
@@ -166,9 +167,14 @@ def make_model_node(
         prompt = build_system_prompt(workspace, static=static)
         if turn and turn.guidance:
             prompt += '\n' + turn.guidance
+        summary = ""
         if usable_compaction(compaction, len(messages)):
+            summary = compaction["summary"]
+            goal = next((m for m in reversed(messages) if m.type == "human"), None)
             prompt = with_summary(prompt, compaction["summary"])
             messages = [messages[0], *messages[compaction["from_index"] :]]
+            if goal and all(goal is not m for m in messages):
+                messages.insert(1, goal)
         elif compaction:
             logger.warning(
                 "压缩锚点越界，本次按全量发送 from_index=%s 共%d条",
@@ -179,6 +185,13 @@ def make_model_node(
         scope = os.path.normcase(os.path.realpath(workspace or '.'))
         tools = [t for t in registry.snapshot()
                  if (getattr(t, 'metadata', None) or {}).get('scope') in (None, '', scope)]
+        tools = prompt_view.select(turn, tools, messages)
+        if turn:
+            if "recall_result" in turn.inventory:
+                messages = prompt_view.slim(turn, messages)
+            if len(tools) < len(turn.inventory):
+                prompt += "\n如缺少能力，请先用 discover_tools 搜索工具。"
+            prompt_view.measure(turn, tools, prompt, summary, messages)
         # 工具列表每步现取，实例被热替换时立即重新绑定。
         binding = (id(selected), tuple(id(tool) for tool in tools))
         if turn and binding in turn.bindings:
@@ -226,6 +239,7 @@ def make_model_node(
             stop,
         )
         if turn:
+            turn.context_usage[-1]["reported_input"] = meta.get("input_tokens")
             turn.tokens += meta.get('total_tokens') or (meta.get('input_tokens', 0) + meta.get('output_tokens', 0))
             if repeated(turn, getattr(response, 'tool_calls', None)):
                 turn.reason = f'连续 {turn.consecutive} 次请求相同的工具和参数，本次已停止执行。'

@@ -154,6 +154,12 @@
     detail.append(header, meta("模型 " + run.model_calls + " 次　首次正文 " + (run.first_text_ms == null ? "—" : ms(run.first_text_ms)) +
        "　重复工具 " + run.repeats + " 次"), meta("输入 " + (u.input_tokens || 0) + "　输出 " + (u.output_tokens || 0) +
        "　缓存 " + percent(u.cached_tokens,u.input_tokens) + (run.estimated_cost == null ? "" : "　估算费用 " + run.estimated_cost)));
+    const view = run.context_usage?.at(-1);
+    if (view) {
+      const e = view.estimated;
+      detail.append(meta(`最近请求 · 工具 ${view.selected}/${view.available} · 实报输入 ${view.reported_input ?? "—"}`),
+        meta(`估算 tokens · 系统 ${e.system} · 工具定义 ${e.tools} · 消息 ${e.messages} · 工具结果 ${e.results} · 摘要 ${e.summary}`));
+    }
     if (run.task_calls != null) detail.append(meta("任务累计 " + run.task_calls + " 次模型调用 · " + run.task_tokens + " tokens"));
     if (run.checkpoints != null) detail.append(meta("检查点 " + run.checkpoints + " 个　" +
        (run.checkpoint_bytes/1024).toFixed(1) + " KiB　图版本 " + run.graph.slice(0,12)));

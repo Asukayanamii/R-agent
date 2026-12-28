@@ -43,12 +43,17 @@ class Turn:
     calls: int = 0
     model_name: str = ""
     tokens: int = 0
+    extra_tools: list = field(default_factory=list)
+    inventory: dict = field(default_factory=dict)
+    outputs: dict = field(default_factory=dict)
+    schemas: dict = field(default_factory=dict)
+    context_usage: list = field(default_factory=list)
     static: dict = field(default_factory=dict)
     bindings: dict = field(default_factory=dict)
 
     def continuation(self):
         return {key: getattr(self, key) for key in (
-            "task_id", "route", "calls", "tokens", "last_batch", "consecutive", "partial")}
+            "task_id", "route", "calls", "tokens", "last_batch", "consecutive", "partial", "extra_tools")}
 
     def restore(self, saved):
         for key in self.continuation():
@@ -115,6 +120,7 @@ class Turn:
             repeats=self.repeats,
             usage=self.usage,
             spans=self.spans,
+            context_usage=self.context_usage,
             model_calls=self.calls - self.previous_calls,
             task_id=self.task_id, task_calls=self.calls, task_tokens=self.tokens,
         )

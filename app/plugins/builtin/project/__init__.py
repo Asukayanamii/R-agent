@@ -216,6 +216,9 @@ async def run_workflow(symbol: str = "", check: bool = False) -> str:
 
 
 def apply(ctx):
+    from app.agent.prompt_view import discover_tools, recall_result
+    ctx.tools.register(discover_tools)
+    ctx.tools.register(recall_result)
     ctx.tools.register(team_tool(ctx))
     for fn in (git_inspect, explore_code, get_symbol, verify_changes, run_workflow, *QUERIES):
         ctx.tools.register(fn)
