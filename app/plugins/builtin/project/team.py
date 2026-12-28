@@ -5,7 +5,8 @@ import asyncio
 from langchain_core.tools import tool
 from langgraph.config import get_config
 
-from app.agent.policy import exhausted
+from app.agent.compaction.policy import rough_tokens
+from app.agent.policy import account, ceiling, exhausted, guard
 from app.agent.tools.common import fail, redact_secrets, truncate_head
 from app.agent.turn import current_turn
 
@@ -31,7 +32,8 @@ def team_tool(ctx):
         if turn:
             if reason := exhausted(turn, len(roles)):
                 fail(reason)
-            turn.calls += len(roles)
+            if not ceiling():
+                turn.calls += len(roles)
         config = get_config()
         routes = ctx.get("model_routes") or {}
         text = redact_secrets(material[:24000])
@@ -47,18 +49,29 @@ def team_tool(ctx):
                 },
                 {"role": "user", "content": text},
             ]
+            if turn:
+                reason = guard(turn, model, rough_tokens(str(prompt)))
+                if reason:
+                    failures.append(role)
+                    return f"[{role}] {reason}"
+                if ceiling():
+                    turn.calls += 1
             try:
                 answer = await model.ainvoke(
                     prompt, config={**config, "tags": ["review_team", role]}
                 )
                 if turn:
-                    turn.tokens += (answer.usage_metadata or {}).get("total_tokens", 0)
+                    account(turn, model, answer)
                 return f"[{role}] {answer.content}"
             except Exception as exc:
                 failures.append(role)
                 return f"[{role}] 审查失败（{type(exc).__name__}）"
 
-        replies = await asyncio.gather(*(worker(role) for role in roles))
+        replies = (
+            [await worker(role) for role in roles]
+            if ceiling()
+            else await asyncio.gather(*(worker(role) for role in roles))
+        )
         result = truncate_head("\n\n".join(replies))
         if failures and turn:
             turn.partial = True

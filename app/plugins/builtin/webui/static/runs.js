@@ -155,6 +155,8 @@
        "　重复工具 " + run.repeats + " 次"), meta("输入 " + (u.input_tokens || 0) + "　输出 " + (u.output_tokens || 0) +
        "　缓存 " + percent(u.cached_tokens,u.input_tokens) + (run.estimated_cost == null ? "" : "　估算费用 " + run.estimated_cost)));
     const view = run.context_usage?.at(-1);
+    if (run.routing) detail.append(meta("路由 " + run.routing + " · " + (view?.model || "—") +
+      " · 窗口 " + (view?.window || "—") + (run.task_cost == null ? "" : " · 任务估算费用 " + run.task_cost)));
     if (view) {
       const e = view.estimated;
       detail.append(meta(`最近请求 · 工具 ${view.selected}/${view.available} · 实报输入 ${view.reported_input ?? "—"}`),

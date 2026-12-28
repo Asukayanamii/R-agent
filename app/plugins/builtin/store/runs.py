@@ -49,6 +49,18 @@ class Runs(Snapshots):
             "ORDER BY checkpoint_id DESC LIMIT 1", (thread_id,))
         return rows[0][0] if rows else None
 
+    async def performance(self, thread_id):
+        rows = await self.db.execute_fetchall(
+            "SELECT report FROM runs WHERE thread_id=? ORDER BY rowid DESC LIMIT 20", (thread_id,))
+        result = {}
+        for row in rows:
+            for s in json.loads(row[0]).get("spans",[]):
+                if s["kind"] == "model":
+                    result.setdefault(s["name"],[]).append((
+                        s.get("ok"), s.get("ttft_ms",s.get("duration_ms",0)),
+                        s.get("cached_tokens",0)/max(1,s.get("input_tokens",0))))
+        return result
+
     async def continuation(self, thread_id):
         async with self.lock:
             rows = await self.db.execute_fetchall(

@@ -42,6 +42,11 @@ class Turn:
     partial: bool = False
     calls: int = 0
     model_name: str = ""
+    spent: float = 0
+    unpriced: bool = False
+    routing: str = ""
+    performance: dict = field(default_factory=dict)
+    tool_errors: int = 0
     tokens: int = 0
     extra_tools: list = field(default_factory=list)
     inventory: dict = field(default_factory=dict)
@@ -53,7 +58,7 @@ class Turn:
 
     def continuation(self):
         return {key: getattr(self, key) for key in (
-            "task_id", "route", "calls", "tokens", "last_batch", "consecutive", "partial", "extra_tools")}
+            "task_id", "route", "calls", "tokens", "last_batch", "consecutive", "partial", "extra_tools", "spent", "unpriced", "tool_errors")}
 
     def restore(self, saved):
         for key in self.continuation():
@@ -88,6 +93,7 @@ class Turn:
             self.repeats += int(signature in self.seen)
             self.seen.add(signature)
         elif kind == "tool_end":
+            self.tool_errors += int(not data.ok)
             self.end(data.id, data.ok)
         elif kind == "interrupt":
             self.status = "pending"
@@ -110,7 +116,8 @@ class Turn:
             guidance=self.guidance,
             thread_id=self.thread_id,
             at=self.at,
-            route=self.route,
+            route=self.route, routing=self.routing,
+            task_cost=None if self.unpriced else round(self.spent,8),
             status=self.status,
             reason=self.reason,
             graph=self.graph,
