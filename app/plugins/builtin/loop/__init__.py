@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.channels import DeltaChannel
 from langgraph.graph import END as GRAPH_END
 from langgraph.graph import add_messages
@@ -49,9 +50,29 @@ ANCHORS = ('entry', 'pre_model', 'post_model', 'post_tools', 'finish')
 
 def _merge_messages(state, writes):
     """把增量重放为与逐次 add_messages 相同的结果，包括替换和删除。"""
+    if len(writes) > 1 and all(isinstance(w, list) for w in writes):
+        batch = [message for update in writes for message in update]
+        simple = (AIMessage, HumanMessage, ToolMessage, SystemMessage)
+        if (all(type(m) in simple and m.id for m in batch)
+                and len({m.id for m in batch}) == len(batch)):
+            return add_messages(state, batch)
     for update in writes:
         state = add_messages(state, update)
     return state
+
+
+class MessageChannel(DeltaChannel):
+    """仅调整本次图运行的通道实例，不修改其他会话的快照频率。"""
+
+    def update(self, values):
+        changed = super().update(values)
+        if changed:
+            messages = self.get()
+            sample = messages[-32:]
+            chars = sum(len(getattr(m, 'content', '') or '') for m in sample)
+            volume = len(messages) * chars // max(1, len(sample))
+            self.snapshot_frequency = 96 if volume >= 2_000_000 else 64 if volume >= 500_000 else 32
+        return changed
 
 
 async def _passthrough(state: dict) -> dict:
@@ -117,7 +138,7 @@ def apply(ctx: Any) -> None:
         ),
         channels=(
             ChannelSpec(MESSAGES, reducer=add_messages,
-                        storage=DeltaChannel(_merge_messages, snapshot_frequency=32)),
+                        storage=MessageChannel(_merge_messages, snapshot_frequency=32)),
             ChannelSpec(COMPACTION),
             ChannelSpec(USAGE_ANCHOR),
             ChannelSpec(HARNESS),

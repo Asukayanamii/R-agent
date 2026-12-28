@@ -274,8 +274,7 @@ async def chat_history(
     thread_id: str = Query(..., description="会话 ID"),
 ) -> Result[HistoryResponse]:
     service = get_service()
-    view = await service.history(thread_id)
-    pending = await service.pending_interrupts(thread_id)
+    view, pending = await service.history_and_pending(thread_id)
     return Result.success(
         data=HistoryResponse(
             thread_id=thread_id,
