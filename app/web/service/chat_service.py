@@ -56,6 +56,7 @@ class ChatService:
         self.runs = runs
         self.active: dict[str, Turn] = {}
         self.maintenance = set()
+        self.center = None
         self._runner = runner
         self._index = index
         self._workspaces = workspaces
@@ -93,6 +94,9 @@ class ChatService:
             turn.index_path = str(db) + ".symbols.db"
         self.active[thread_id] = turn
         try:
+            if self.center:
+                turn.gate = self.center.gates.get(thread_id)
+                turn.memory = await self.center.prompt(await self._scope_workspace(thread_id))
             if self.runs is not None:
                 try:
                     turn.guidance = await self.runs.guidance(thread_id)
@@ -124,6 +128,8 @@ class ChatService:
             try:
                 if self.runs is not None:
                     await self.runs.save(turn)
+                    if self.center:
+                        await self.center.finish(turn)
             except Exception:
                 logger.exception("记录运行指标失败 thread=%s", thread_id)
             finally:
@@ -546,6 +552,8 @@ class ChatService:
         if self.runs is not None:
             await self.runs.delete(thread_id)
         await self._index.delete(thread_id)
+        if self.center:
+            await self.center.db.execute("DELETE FROM jobs WHERE id=?", (thread_id,))
         await self._workspaces.unbind(thread_id)
 
     async def ensure_index(self) -> int:

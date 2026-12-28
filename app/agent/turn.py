@@ -15,6 +15,8 @@ class Turn:
     thread_id: str
     route: str = "auto"
     guidance: str = ""
+    memory: str = ""
+    gate: Any = None
     workspace: str = ""
     index_path: str = ""
     id: str = field(default_factory=lambda: uuid4().hex)
@@ -138,3 +140,8 @@ def signature_of(value):
 
 
 current_turn: ContextVar[Turn | None] = ContextVar("current_turn", default=None)
+
+async def wait_if_paused():
+    turn = current_turn.get()
+    if turn and turn.gate is not None:
+        await turn.gate.wait()

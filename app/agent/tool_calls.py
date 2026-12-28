@@ -83,6 +83,8 @@ def make_tools_node(registry: Any):
 
     async def run_tools(state: MessagesState):
         config = get_config()
+        from app.agent.turn import wait_if_paused
+        await wait_if_paused()
         calls = remaining_calls(state["messages"])
         if not calls:
             raise ValueError("工具节点缺少待执行的调用")

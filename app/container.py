@@ -264,12 +264,17 @@ async def startup() -> None:
     # 装配完成的总校验：必需的插件都必须在 ACTIVE（stub 模式也走这一条）
     ctx.registry.ensure_essentials()
 
+    from app.web.service.task_center import TaskCenter
+    service.center = TaskCenter(service)
+    await service.center.start()
     _context = ctx
     ctx.logger("container").info("内核就绪：服务 %s", "、".join(_service_names))
 
 
 async def shutdown() -> None:
     global _context
+    if _context is not None and getattr(get_service(), "center", None):
+        await get_service().center.stop()
     for handle in reversed(_service_handles):
         handle()
     _service_handles.clear()
