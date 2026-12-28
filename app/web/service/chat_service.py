@@ -96,6 +96,7 @@ class ChatService:
         try:
             if self.center:
                 turn.gate = self.center.gates.get(thread_id)
+                turn.review = bool(await self.center.rows("SELECT job FROM reviews WHERE job=?", thread_id))
                 turn.memory = await self.center.prompt(await self._scope_workspace(thread_id))
             if self.runs is not None:
                 try:

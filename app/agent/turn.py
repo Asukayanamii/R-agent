@@ -17,6 +17,7 @@ class Turn:
     guidance: str = ""
     memory: str = ""
     gate: Any = None
+    review: bool = False
     workspace: str = ""
     index_path: str = ""
     id: str = field(default_factory=lambda: uuid4().hex)

@@ -98,5 +98,5 @@
   };
   $("tasksClose").onclick=()=>dialog.close();
   dialog.onclose=()=>{clearTimeout(timer);version++;};
-  window.taskPanel={api,editor,input,area,button,row,refresh,open,views,workspace:()=>root};
+  window.taskPanel={labels,api,editor,input,area,button,row,refresh,open,views,workspace:()=>root};
 })();

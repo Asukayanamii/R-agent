@@ -23,6 +23,16 @@ class Job(BaseModel):
     route: Literal["auto", "fast", "main", "deep"] = "auto"
 
 
+class Goal(BaseModel):
+    workspace: str
+    goal: str = Field(min_length=1, max_length=2000)
+    confirm: Literal[True]
+
+
+class Approval(BaseModel):
+    confirm: Literal[True]
+
+
 def task_routes(get_service):
     router = APIRouter(prefix="/tasks")
 
@@ -52,6 +62,18 @@ def task_routes(get_service):
                 data.workspace, data.goal, data.due.timestamp() if data.due else 0, data.route
             )
         )
+
+    @router.post("/flows/new")
+    async def develop(data: Goal):
+        return Result.success(
+            data=await get_service().center.dev.create(root_of(data.workspace), data.goal)
+        )
+
+    @router.post("/flows/{key}/{action}")
+    async def advance(
+        key: str, action: Literal["verify", "repair", "publish", "merge"], data: Approval
+    ):
+        return Result.success(data=await get_service().center.dev.advance(key, action))
 
     @router.post("/{key}/{action}")
     async def change(key: str, action: Literal["pause", "resume", "cancel"]):
