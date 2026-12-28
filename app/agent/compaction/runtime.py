@@ -30,7 +30,7 @@ from app.agent.compaction.policy import (
     trim_middle,
 )
 from app.agent.messages import text_of
-from app.agent.policy import exhausted
+from app.agent.policy import exhausted, guard, account
 from app.agent.prompts import build_system_prompt
 from app.agent.turn import current_turn
 
@@ -108,7 +108,6 @@ async def compact_once(
     if turn:
         if exhausted(turn):
             return {}
-        turn.calls += 1
     previous = (state.get("compaction") or {}).get("summary", "")
     body = trim_middle(
         serialize(messages[floor:cut]), settings.input_chars
@@ -116,6 +115,10 @@ async def compact_once(
     started = monotonic()
     try:
         request = summary_request(previous, body)
+        if turn:
+            if guard(turn, summary_model, rough_tokens(str(request)), settings.max_summary_tokens):
+                return {}
+            turn.calls += 1
         if retry is not None:
             response = await retry.ainvoke(
                 summary_model,
@@ -136,7 +139,7 @@ async def compact_once(
         return {}
 
     if turn:
-        turn.tokens += (getattr(response, 'usage_metadata', None) or {}).get('total_tokens', 0)
+        account(turn, summary_model, response)
     summary = text_of(response).strip()
     # 净收益校验用同口径比较：被替换掉的中段 vs 顶替它的摘要块。拿"provider 实报的前值"
     # 去比"粗估的后值"会因两边误差方向不同而误判（实测：CJK 内容下会把划算的压缩判成不划算）。

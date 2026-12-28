@@ -15,25 +15,131 @@ MAX_TOKENS = config._int_or(os.getenv("AGENT_MAX_TOKENS", "").strip().lstrip("0"
 MAX_REPEAT = config._int_or(os.getenv("AGENT_REPEAT_LIMIT"), 3)
 
 
-def choose(models, base, turn, messages):
-    if not turn or not models:
+def model_id(model):
+    return (
+        model
+        if isinstance(model, str)
+        else getattr(model, "model_name", None) or type(model).__name__
+    )
+
+
+def window(model):
+    try:
+        n = int(json.loads(os.getenv("AGENT_WINDOWS", "{}"))[model_id(model)])
+        if n > 0:
+            return n
+    except (TypeError, KeyError, ValueError, OverflowError):
+        pass
+    return config.LLM_CONTEXT_WINDOW
+
+
+def ceiling():
+    try:
+        limit = float(os.getenv("AGENT_MAX_COST", "0"))
+        if math.isfinite(limit) and limit >= 0:
+            return limit
+    except ValueError:
+        pass
+    return -1
+
+
+def quote(model, inputs, outputs=512, cached=0):
+    return estimate_cost(
+        [
+            dict(
+                kind="model",
+                name=model_id(model),
+                ok=True,
+                input_tokens=inputs,
+                output_tokens=outputs,
+                cached_tokens=cached,
+            )
+        ]
+    )
+
+
+def guard(turn, model, size, output=512):
+    if size + output > window(model):
+        return f"{model_id(model)} 可用上下文不足，请压缩会话或切换模型。"
+    limit = ceiling()
+    if limit < 0:
+        return "AGENT_MAX_COST 配置无效，已暂停调用。"
+    if limit:
+        price = quote(model, size, output)
+        if price is None or turn.unpriced:
+            return "费用预算已开启，但缺少有效报价或用量，已暂停调用。"
+        if turn.spent + price > limit:
+            return "预计费用超过任务剩余预算，已暂停调用。"
+    return ""
+
+
+def account(turn, model, response):
+    from app.agent.usage import cache_read_tokens
+
+    meta = getattr(response, "usage_metadata", None) or {}
+    inp, out = meta.get("input_tokens", 0), meta.get("output_tokens", 0)
+    turn.tokens += meta.get("total_tokens") or inp + out
+    cost = quote(model, inp, out, min(inp, cache_read_tokens(response)))
+    if cost is None:
+        turn.unpriced = True
+    else:
+        turn.spent += cost
+
+
+def choose(models, base, turn, messages, size=0):
+    if not turn:
         return base
-    route = turn.route
-    if route == "auto":
-        last = messages[-1]
-        text = str(last.content)
-        route = "main"
-        if last.type == "human":
-            if re.search(r"架构|重构|调试|疑难|debug|refactor|architecture", text, re.I):
-                route = "deep"
-            elif len(text) <= 200 and re.match(
-                r"^(列出|查找|定位|搜索|翻译|list |find |locate )", text, re.I
-            ):
-                route = "fast"
-    return models.get(route, base)
+    choices = {"main": base, **(models or {})}
+    if turn.route != "auto":
+        turn.routing = (
+            "手动选择 " + turn.route if turn.route in choices else "未配置指定模型，使用主模型"
+        )
+        return choices.get(turn.route, base)
+    text = next((str(m.content) for m in reversed(messages) if m.type == "human"), "")
+    preferred, why = "main", "一般任务"
+    if turn.tool_errors >= 2:
+        preferred, why = "deep", "多次工具失败"
+    elif len(text) > 1000 or re.search(
+        r"架构|重构|调试|疑难|debug|refactor|architecture", text, re.I
+    ):
+        preferred, why = "deep", "复杂任务"
+    elif (
+        len(text) <= 200
+        and size < 16000
+        and re.match(r"^(列出|查找|定位|搜索|翻译|list |find |locate )", text, re.I)
+    ):
+        preferred, why = "fast", "短查询"
+    if preferred not in choices:
+        preferred = "main"
+
+    def score(item):
+        route, model = item
+        if guard(turn, model, size):
+            return -100
+        observations = turn.performance.get(model_id(model), [])
+        value = 2 if route == preferred else 0.2 if route == "main" else 0
+        if len(observations) >= 3:
+            value += sum(
+                (1 if ok else -5) + hit - min(2, ms / 5000) for ok, ms, hit in observations
+            ) / len(observations)
+        price = quote(model, size)
+        if price is not None:
+            if ceiling() > 0:
+                value -= 4 * price / max(0.000001, ceiling() - turn.spent)
+            else:
+                value -= min(1, price)
+        return value - size / max(1, window(model))
+
+    route, selected = max(choices.items(), key=score)
+    turn.routing = f"{route} · {why}" + (
+        " · 根据窗口、历史表现或预算调整" if route != preferred else ""
+    )
+    return selected
 
 
 def exhausted(turn, extra=1):
+    if ceiling() > 0 and turn.spent >= ceiling():
+        return "任务费用已达到预算，已暂停。"
     if turn.calls + extra > MAX_CALLS:
         return f"本次任务达到 {MAX_CALLS} 次模型调用预算，已暂停。可以发消息继续。"
     if MAX_TOKENS and turn.tokens >= MAX_TOKENS:
@@ -137,6 +243,6 @@ def estimate_cost(spans):
             total += (item["input_tokens"] - item["cached_tokens"]) * inp
             total += item["cached_tokens"] * cached + item["output_tokens"] * out
             priced = True
-        return round(total / 1_000_000, 6) if priced and math.isfinite(total) else None
+        return round(total / 1_000_000, 10) if priced and math.isfinite(total) else None
     except (KeyError, ValueError, TypeError, OverflowError):
         return None

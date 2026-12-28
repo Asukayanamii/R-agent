@@ -24,7 +24,7 @@ from app.agent.prompts import build_system_prompt
 from app.agent.usage import cache_read_tokens
 from app.agent.turn import current_turn
 from app.agent import prompt_view
-from app.agent.policy import choose, exhausted, repeated
+from app.agent.policy import choose, exhausted, repeated, account, guard, model_id, window
 import os
 
 logger = logging.getLogger(__name__)
@@ -151,13 +151,11 @@ def make_model_node(
         # 同一工作区内它是稳定的：变了才动前缀缓存，见 prompts.build_system_prompt。
         workspace = (config.get("configurable") or {}).get("workspace")
         turn = current_turn.get()
-        selected = choose(routes, model, turn, messages)
+        selected = model
         if turn:
             turn.reason = exhausted(turn)
             if turn.reason:
                 return {"messages": [AIMessage(content=turn.reason, id=uuid4().hex)]}
-            turn.calls += 1
-            turn.model_name = getattr(selected, 'model_name', '') or type(selected).__name__
         if turn and workspace in turn.static:
             static = turn.static[workspace]
         else:
@@ -191,7 +189,14 @@ def make_model_node(
                 messages = prompt_view.slim(turn, messages)
             if len(tools) < len(turn.inventory):
                 prompt += "\n如缺少能力，请先用 discover_tools 搜索工具。"
-            prompt_view.measure(turn, tools, prompt, summary, messages)
+            size = prompt_view.measure(turn, tools, prompt, summary, messages)
+            selected = choose(routes, model, turn, messages, size)
+            turn.model_name = model_id(selected)
+            turn.context_usage[-1].update(model=turn.model_name, window=window(selected), route=turn.routing)
+            turn.reason = guard(turn, selected, size)
+            if turn.reason:
+                return {"messages": [AIMessage(content=turn.reason, id=uuid4().hex)]}
+            turn.calls += 1
         # 工具列表每步现取，实例被热替换时立即重新绑定。
         binding = (id(selected), tuple(id(tool) for tool in tools))
         if turn and binding in turn.bindings:
@@ -240,7 +245,7 @@ def make_model_node(
         )
         if turn:
             turn.context_usage[-1]["reported_input"] = meta.get("input_tokens")
-            turn.tokens += meta.get('total_tokens') or (meta.get('input_tokens', 0) + meta.get('output_tokens', 0))
+            account(turn, selected, response)
             if repeated(turn, getattr(response, 'tool_calls', None)):
                 turn.reason = f'连续 {turn.consecutive} 次请求相同的工具和参数，本次已停止执行。'
                 return {"messages": [AIMessage(content=turn.reason, id=uuid4().hex)]}
