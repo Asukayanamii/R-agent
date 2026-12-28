@@ -46,8 +46,8 @@ async def edit(
     - **改已有文件就用这个**，别用 bash 的 sed -i / tee：这里保留原文件的换行风格，
       也不会把没打算改的地方顺手改掉
     """
-    message, diff = apply_edit(path, old_string, new_string, replace_all)
-    return message, diff
+    from .changes import write_job
+    return await write_job(apply_edit, path, old_string, new_string, replace_all)
 
 
 def apply_edit(

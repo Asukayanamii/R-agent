@@ -1,6 +1,8 @@
 """内置文件工具的条件写入。撤销仅作用于当前字节仍与本轮输出吻合的文件。"""
 
+import asyncio
 import os
+from weakref import WeakValueDictionary
 import shutil
 import tempfile
 from pathlib import Path
@@ -13,6 +15,25 @@ from app.agent.turn import current_turn
 from app.common.exceptions import InvalidInput
 
 from .common import fail
+
+
+_writers = WeakValueDictionary()
+
+
+def workspace_writer(root):
+    key = asyncio.get_running_loop(), Path(root)
+    return _writers.setdefault(key, asyncio.Lock())
+
+
+async def write_job(fn, *args, **kwargs):
+    """同一工作区串行写，取消请求时先等已启动的磁盘操作结束。"""
+    async with workspace_writer(current_workspace.get()):
+        job = asyncio.create_task(asyncio.to_thread(fn, *args, **kwargs))
+        try:
+            return await asyncio.shield(job)
+        except asyncio.CancelledError:
+            await asyncio.gather(job, return_exceptions=True)
+            raise
 
 
 def _replace(target: Path, expected: bytes | None, content: bytes | None):

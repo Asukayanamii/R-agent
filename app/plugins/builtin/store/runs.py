@@ -139,6 +139,17 @@ class Runs(Snapshots):
         return await asyncio.to_thread(render)
 
     async def decide(self, thread_id, key, path, action, workspace):
+        from app.agent.tools.changes import workspace_writer
+
+        async with workspace_writer(workspace):
+            task = asyncio.create_task(self._decide(thread_id, key, path, action, workspace))
+            try:
+                return await asyncio.shield(task)
+            except asyncio.CancelledError:
+                await asyncio.gather(task, return_exceptions=True)
+                raise
+
+    async def _decide(self, thread_id, key, path, action, workspace):
         from app.agent.tools.changes import restore
 
         async with self.lock:

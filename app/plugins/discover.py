@@ -150,6 +150,7 @@ class PluginDiscovery:
         self.watch = watch
         self.interval = interval
         self._loaded: dict[Path, tuple[Any, str]] = {}
+        self._fingerprints = {}
         self._failures: dict[Path, tuple[str, float]] = {}
         """最近一次失败：(内容指纹, 时间)。同一份内容在冷却期内不重试——坏文件不该每秒刷屏。"""
         self._lock = asyncio.Lock()
@@ -294,6 +295,7 @@ class PluginDiscovery:
 
         directory = self._workspace_dir()
         if directory is None:
+            self._fingerprints = {p:v for p,v in self._fingerprints.items() if p in desired}
             return desired
         trusted = self._trusted()
         for path in self._files(directory):
@@ -301,6 +303,7 @@ class PluginDiscovery:
                 report.pending.append(path.name)
                 continue
             desired[path] = (SOURCE_WORKSPACE, self._fingerprint(path))
+        self._fingerprints = {p:v for p,v in self._fingerprints.items() if p in desired}
         return desired
 
     def _workspace_dir(self) -> Path | None:
@@ -322,10 +325,16 @@ class PluginDiscovery:
         ]
         return sorted(candidates, key=lambda path: (path.suffix != '.py', path.name))
 
-    @staticmethod
-    def _fingerprint(path: Path) -> str:
-        """内容指纹：改内容一定看得见，只 touch 不改内容不会白重载。"""
-        return hashlib.sha1(path.read_bytes()).hexdigest()
+    def _fingerprint(self, path: Path) -> str:
+        stat = path.stat()
+        stamp = stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+        prior = self._fingerprints.get(path)
+        # 偶尔强制复核，兼顾恢复旧时间戳的编辑器与低分辨率文件系统。
+        if prior and prior[0] == stamp and monotonic() - prior[1] < 10:
+            return prior[2]
+        digest = hashlib.sha1(path.read_bytes()).hexdigest()
+        self._fingerprints[path] = stamp, monotonic(), digest
+        return digest
 
     def _trusted(self) -> set[str]:
         """工作区授权清单里的文件名；清单不存在/读不了 = 一个都没批准（默认关）。"""

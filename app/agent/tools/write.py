@@ -24,6 +24,11 @@ async def write(path: str, content: str) -> str:
     except SandboxDenied as exc:
         fail(str(exc))
 
+    from .changes import write_job
+    return await write_job(_write, target, content)
+
+
+def _write(target, content):
     if target.is_dir():
         fail(f"{rel(target)} 是目录，不能写入")
 

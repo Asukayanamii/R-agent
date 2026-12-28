@@ -130,7 +130,7 @@
     const stamp = ++generation;
     notice.hidden = true;
     nav.replaceChildren(); detail.replaceChildren(meta("正在读取…"));
-    const data = session ? await request("?"+new URLSearchParams({thread_id:session})) : {runs:[]};
+    const data = session ? await request("?"+new URLSearchParams({thread_id:session,brief:true,selected:selected || ""})) : {runs:[]};
     if (stamp !== generation) return;
     $("runCount").textContent = data.runs.length + " 轮";
     detail.replaceChildren();

@@ -76,8 +76,13 @@ class GuidanceRequest(BaseModel):
 
 
 @router.get('/runs')
-async def timeline(thread_id: str):
-    return Result.success(data=await get_service().timeline(thread_id))
+async def timeline(thread_id: str, brief: bool = False, selected: str = ""):
+    data = await get_service().timeline(thread_id)
+    if brief and data["runs"]:
+        runs = data["runs"]
+        keep = next((r for r in runs if r["id"] == selected), runs[0])
+        data["runs"] = [r if r is keep else {k:r[k] for k in ("id","at","status","duration_ms")} for r in runs]
+    return Result.success(data=data)
 
 
 @router.get('/runs/storage')
@@ -293,13 +298,23 @@ async def chat_skills(
 )
 async def chat_history(
     thread_id: str = Query(..., description="会话 ID"),
+    limit: int | None = Query(None, ge=1, le=200),
+    before: int | None = Query(None, ge=0),
+    brief: bool = False,
 ) -> Result[HistoryResponse]:
-    service = get_service()
-    view, pending = await service.history_and_pending(thread_id)
+    view, pending = await get_service().history_and_pending(thread_id)
+    end = len(view.messages) if before is None else min(len(view.messages), before)
+    start = max(0, end-limit) if limit else 0
+    rows = view.messages[start:end]
+    if brief:
+        rows = [m.model_copy(update={"tool_calls": [
+            t.model_copy(update=dict(args={}, result=None, error=None, diff=None))
+            for t in m.tool_calls
+        ]}) if m.tool_calls else m for m in rows]
     return Result.success(
         data=HistoryResponse(
-            thread_id=thread_id,
-            messages=view.messages,
+            thread_id=thread_id, start=start, next_before=start or None,
+            messages=rows,
             pending=pending,
             compaction=view.compaction,
         )

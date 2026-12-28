@@ -55,6 +55,7 @@ class ChatService:
         这样 `/skills` 与 `/skill:<名字>` 与提示词里的索引看到的是同一批技能。"""
         self.runs = runs
         self.active: dict[str, Turn] = {}
+        self.maintenance = set()
         self._runner = runner
         self._index = index
         self._workspaces = workspaces
@@ -81,7 +82,7 @@ class ChatService:
         return None
 
     def _require_idle(self, thread_id):
-        if thread_id in self.active:
+        if thread_id in self.active or thread_id in self.maintenance:
             raise InvalidInput('该会话仍在运行，请稍后再试')
 
     async def _observe(self, thread_id, stream, route='auto', *, resume=False):
@@ -398,14 +399,18 @@ class ChatService:
         return await asyncio.to_thread(save_skill, workspace, advice)
 
     async def decide(self, thread_id, key, path, action):
-        if thread_id in self.active:
+        if thread_id in self.active or thread_id in self.maintenance:
             raise InvalidInput('请等待会话结束后再处理文件')
-        return await self.runs.decide(thread_id, key, path, action,
-                                      await self._scope_workspace(thread_id))
+        self.maintenance.add(thread_id)
+        try:
+            return await self.runs.decide(thread_id, key, path, action,
+                                          await self._scope_workspace(thread_id))
+        finally:
+            self.maintenance.discard(thread_id)
 
     async def branch(self, thread_id, key, worktree=False):
         from app.plugins.builtin.project import create_worktree
-        if thread_id in self.active:
+        if thread_id in self.active or thread_id in self.maintenance:
             raise InvalidInput('请等待会话结束后再创建分支')
         workspace = await self._scope_workspace(thread_id)
         runs = await self.runs.list(thread_id)
@@ -428,7 +433,11 @@ class ChatService:
     async def compact(self, thread_id: str) -> CompactionInfo | None:
         """主动压缩上下文。返回 None 表示没得压（会话还短、中段不足两条）。"""
         self._require_idle(thread_id)
-        return await self._runner.compact(thread_id)
+        self.maintenance.add(thread_id)
+        try:
+            return await self._runner.compact(thread_id)
+        finally:
+            self.maintenance.discard(thread_id)
 
     async def abandon(self, thread_id: str) -> int:
         """放弃当前的待确认，让卡住的会话重新可发消息（见 `LangGraphRunner.abandon`）。
@@ -529,7 +538,7 @@ class ChatService:
         跟着会话删授权，会把别的对话一起连坐。
         """
         logger.info("删除会话 thread=%s", thread_id)
-        if thread_id in self.active:
+        if thread_id in self.active or thread_id in self.maintenance:
             raise InvalidInput("运行中的会话不能删除")
         await self._runner.delete_thread(thread_id)
         if self.runs is not None:

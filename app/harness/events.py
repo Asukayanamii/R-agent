@@ -278,7 +278,10 @@ class SkillListResponse(BaseModel):
 
 
 class HistoryResponse(BaseModel):
-    """打开旧会话时要恢复的东西：消息 + 还挂着的待确认项 + 压缩分界。"""
+    """before 是不包含的绝对终点。追加消息不改变已返回的游标。"""
+
+    start: int = 0
+    next_before: int | None = None
 
     thread_id: str
     messages: list[HistoryMessage]
