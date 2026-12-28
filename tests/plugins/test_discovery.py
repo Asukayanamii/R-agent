@@ -508,3 +508,19 @@ async def test_python_service_reload_refreshes_graph_at_turn_boundary(tmp_path):
     await runtime.versions.current.impls[TASK_NODE]({'messages': []})
     assert runtime.ctx.get('research').log == ['v2']
     assert v1_impl.log == ['v1']
+
+
+async def test_signal_fallback_and_change(tmp_path):
+    from app.common.directory_signal import DirectorySignal
+    import os
+    signal=DirectorySignal(tmp_path)
+    try:
+        assert signal.changed()
+        if os.name=="nt" and signal.handle:
+            assert not signal.changed()
+        (tmp_path/"created.py").write_text("x=1")
+        assert await wait_until(signal.changed)
+        signal.until=0
+        assert signal.changed()
+    finally:
+        signal.close()

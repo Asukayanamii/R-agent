@@ -35,6 +35,7 @@ from typing import Any, Callable
 
 from app.harness.composer import PLUGIN_SCOPE
 from app.harness.fragment import StructureError, fragment_from_dict
+from app.common.directory_signal import DirectorySignal
 from app.kernel import Context
 from app.kernel.utils import call_plugin
 from app.plugins.builtin.outproc import attach as attach_outproc
@@ -151,6 +152,7 @@ class PluginDiscovery:
         self.interval = interval
         self._loaded: dict[Path, tuple[Any, str]] = {}
         self._fingerprints = {}
+        self._signals = [DirectorySignal(p) for p in (self.global_dir, self.workspace / CONFIG_DIR if self.workspace else None) if p]
         self._failures: dict[Path, tuple[str, float]] = {}
         """最近一次失败：(内容指纹, 时间)。同一份内容在冷却期内不重试——坏文件不该每秒刷屏。"""
         self._lock = asyncio.Lock()
@@ -518,6 +520,8 @@ class PluginDiscovery:
 
     async def dispose(self) -> DiscoveryReport:
         """卸载全部（LRU 回收 / 停机）：与"删文件"走同一条路——撤销贡献、释放 fiber。"""
+        for signal in self._signals:
+            signal.close()
         report = DiscoveryReport()
         for path in list(self._loaded):
             await self._unload(path, report)
@@ -526,9 +530,17 @@ class PluginDiscovery:
 
     # ------------------------------------------------------------------ 热重载
 
+    def _changed(self):
+        if not self._signals or self._failures or any(s.changed() for s in self._signals):
+            self._fingerprints.clear()
+            return True
+        return False
+
     async def _watch_loop(self) -> None:
         while True:
             await asyncio.sleep(self.interval)
+            if not self._changed():
+                continue
             try:
                 report = await self.scan()
             except Exception as error:  # noqa: BLE001 - 看门狗不能死在一个坏文件上
@@ -787,6 +799,8 @@ class PluginLibraries:
                 if item is not None
             ]
             for discovery in targets:
+                if not discovery._changed():
+                    continue
                 try:
                     report = await discovery.scan()
                 except Exception as error:  # noqa: BLE001 - 一个坏目录不该停掉看门狗

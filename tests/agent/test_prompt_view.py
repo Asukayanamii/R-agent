@@ -53,3 +53,20 @@ async def test_result_references_preserve_originals():
         assert not t.report().get("outputs")
     finally:
         current_turn.reset(token)
+
+
+def test_category_counter(monkeypatch):
+    from app.agent import prompt_view
+
+    monkeypatch.setenv("AGENT_TOKEN_ENCODING", "fixture")
+    monkeypatch.setattr(
+        prompt_view, "_encoding", lambda name: SimpleNamespace(encode_ordinary=list)
+    )
+    turn = Turn("t")
+    value = measure(
+        turn, [], "abcXYZ", "XYZ", [HumanMessage("ask"), ToolMessage("out", tool_call_id="1")]
+    )
+    assert value == 12
+    assert turn.context_usage[-1]["estimated"] == dict(
+        system=3, summary=3, messages=3, results=3, tools=0
+    )

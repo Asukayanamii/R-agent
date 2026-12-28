@@ -3,11 +3,13 @@
 import json
 import os
 import re
+from functools import lru_cache
 
 from langchain_core.tools import tool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
-from app.agent.compaction.policy import message_tokens, rough_tokens
+from app.agent.compaction.policy import rough_tokens
+from app.agent.messages import text_of
 from app.agent.turn import current_turn
 
 CORE = {"read", "ls", "grep", "discover_tools", "recall_result", "get_current_time"}
@@ -112,8 +114,23 @@ def slim(turn, messages):
     return list(reversed(out))
 
 
+@lru_cache(maxsize=4)
+def _encoding(name):
+    if not name:
+        return None
+    try:
+        import tiktoken
+
+        return tiktoken.get_encoding(name)
+    except Exception:
+        return None
+
+
 def measure(turn, tools, prompt, summary, messages):
-    key = tuple(id(t) for t in tools)
+    name = os.getenv("AGENT_TOKEN_ENCODING", "").strip()
+    encoding = _encoding(name)
+    count = (lambda s: len(encoding.encode_ordinary(s))) if encoding else rough_tokens
+    key = (name, tuple(id(t) for t in tools))
     if key not in turn.schemas:
         total = 0
         for t in tools:
@@ -121,18 +138,27 @@ def measure(turn, tools, prompt, summary, messages):
                 schema = convert_to_openai_tool(t)
             except (TypeError, ValueError, AttributeError):
                 schema = turn.inventory[t.name]
-            total += rough_tokens(json.dumps(schema, ensure_ascii=False, default=str))
+            total += count(json.dumps(schema, ensure_ascii=False, default=str))
         turn.schemas[key] = total
     counts = dict(
-        system=max(0, rough_tokens(prompt) - rough_tokens(summary)),
-        summary=rough_tokens(summary),
+        system=max(0, count(prompt) - count(summary)),
+        summary=count(summary),
         tools=turn.schemas[key],
         messages=0,
         results=0,
     )
     for m in messages:
-        counts["results" if m.type == "tool" else "messages"] += message_tokens(m)
+        counts["results" if m.type == "tool" else "messages"] += count(text_of(m))
+        for call in getattr(m, "tool_calls", None) or []:
+            counts["messages"] += count(call.get("name", "")) + count(
+                json.dumps(call.get("args", {}), ensure_ascii=False, default=str)
+            )
     turn.context_usage.append(
-        dict(estimated=counts, selected=len(tools), available=len(turn.inventory))
+        dict(
+            estimated=counts,
+            encoding=name if encoding else "",
+            selected=len(tools),
+            available=len(turn.inventory),
+        )
     )
     return sum(counts.values())
