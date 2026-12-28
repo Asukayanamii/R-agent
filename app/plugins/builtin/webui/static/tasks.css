@@ -1,7 +1,7 @@
 #tasks {width:min(780px,96vw); height:min(720px,92dvh); margin:auto; padding:0; background:var(--bg-raise); color:var(--text); border:1px solid var(--border); border-radius:16px; box-shadow:0 16px 70px #0003; font:14px/1.55 var(--font)}
 #tasks[open] {display:flex;flex-direction:column}
 #tasks::backdrop {background:#11182760}
-#tasks header,#tasks nav,#tasks .actions {display:flex; gap:8px;align-items:center;flex-wrap:wrap}
+#tasks header,#tasks nav,#tasks .taskActions {display:flex; gap:8px;align-items:center;flex-wrap:wrap}
 #tasks header {justify-content:space-between;padding:18px 22px 2px;font-size:18px}
 #tasks nav {padding:12px 22px 0;border-bottom:1px solid var(--border)}
 #tasks button,#tasks input,#tasks select,#tasks textarea {background:var(--bg-raise);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px 11px;font:13px var(--font);max-width:100%}

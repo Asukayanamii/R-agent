@@ -167,7 +167,31 @@ def evaluate(runs):
     git = sum(bool(s.get("git")) for s in tools)
     reads = sum(s["name"] == "read" for s in tools)
     repeats = sum(r["repeats"] for r in before)
+    from collections import Counter
+
+    failures = Counter()
+    for record in completed:
+        if record["status"] == "limited":
+            failures["预算或重复限制"] += 1
+        failed = {s["kind"] for s in record["spans"] if s.get("ok") is False}
+        for kind, title in (
+            ("tool", "工具未完成"),
+            ("model", "模型请求失败"),
+            ("summary", "摘要失败"),
+            ("review", "审查失败"),
+        ):
+            if kind in failed:
+                failures[title] += 1
+        if record["status"] in {"error", "partial"} and not failed:
+            failures["其他异常"] += 1
     suggestions = []
+    if (
+        sum(any(s["kind"] == "tool" and s.get("ok") is False for s in r["spans"]) for r in before)
+        >= 2
+    ):
+        suggestions.append("调用失败时先检查路径、参数和审批结果，再决定是否重试。")
+    if sum(r["status"] == "limited" for r in before) >= 2:
+        suggestions.append("开始前拆分目标，优先验证关键步骤，并在预算临近时汇报未完成项。")
     if git >= 3:
         suggestions.append("Git 摸底先用 git_inspect，根据摘要只展开相关文件的差异。")
     if reads >= 4:
@@ -183,9 +207,18 @@ def evaluate(runs):
             calls=median(r["model_calls"] for r in group),
             ms=median(r["duration_ms"] for r in group),
             errors=sum(r["status"] != "done" for r in group),
+            tokens=median(
+                sum((r.get("usage") or {}).get(k, 0) for k in ("input_tokens", "output_tokens"))
+                for r in group
+            ),
         )
 
     return dict(
+        failures=dict(failures),
+        cohorts=[
+            dict(advice=a, metrics=stats([r for r in after if r["guidance"] == a]))
+            for a in dict.fromkeys(r["guidance"] for r in after)
+        ],
         before=stats(before),
         after=stats(after),
         git=git,

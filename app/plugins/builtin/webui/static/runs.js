@@ -110,9 +110,12 @@
     const e = data.evaluation, active = data.guidance;
     const box = block("策略评估");
     box.append(meta("历史基线　Git 命令 " + e.git + "　单次读取 " + e.reads + "　重复调用 " + e.repeats));
-    const describe = r => r.count + " 轮 · 中位 " + r.calls + " 次模型调用 · " + ms(r.ms) + " · 异常 " + r.errors;
+    const describe = r => r.count + " 轮 · 中位 " + r.calls + " 次模型调用 · " + ms(r.ms) + " · " + r.tokens + " tokens · 异常 " + r.errors;
     if (e.before) box.append(meta("默认　" + describe(e.before)));
-    if (e.after) box.append(meta("启用　" + describe(e.after)));
+    for (const c of e.cohorts || []) box.append(meta("采用「"+c.advice+"」　"+describe(c.metrics)));
+    const errors=Object.entries(e.failures||{}).map(([k,n])=>k+" "+n+" 轮");
+    if(errors.length)box.append(meta("异常线索　"+errors.join(" · ")));
+    if(e.after)box.append(meta("按采用的建议分组，对照仅反映已有回合，不证明因果。"));
     box.append(el("p","", active || e.proposal || "当前没有重复调用或集中查询需要调整。"));
     if (active || e.proposal) box.append(button(active ? "停用本会话建议" : "本会话采用建议", async () => {
       await request("/guidance",{enable:!active});

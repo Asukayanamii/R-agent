@@ -18,7 +18,7 @@
     };
     return b;
   }
-  const row=(...nodes)=>{const r=el("div","actions");r.append(...nodes);return r;};
+  const row=(...nodes)=>{const r=el("div","taskActions");r.append(...nodes);return r;};
   function input(label,type="text"){
     const node=el("input");node.type=type;node.placeholder=label;node.setAttribute("aria-label",label);return node;
   }

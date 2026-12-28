@@ -92,6 +92,9 @@ class Development:
         ):
             f = json.loads(row["payload"])
             f["status"] = await self.status(f)
+            if f["phase"] == "review":
+                rows = await self.center.rows("SELECT verdict FROM reviews WHERE job=?", f["job"])
+                f["verdict"] = rows[0]["verdict"] if rows else ""
             items.append(f)
         return items
 
@@ -99,18 +102,22 @@ class Development:
         rows = await self.center.rows("SELECT status FROM jobs WHERE id=?", f.get("job", ""))
         return rows[0]["status"] if rows else ""
 
-    async def create(self, root, goal):
-        authorized()
+    async def create(self, root, goal, *, local=False):
+        if not local:
+            authorized()
         if not goal.strip() or not (Path(root) / ".git").exists():
             raise InvalidInput("请选择 Git 仓库根目录并填写目标")
-        repo = await origin(root)
+        repo = "" if local else await origin(root)
         base = await command(root, "branch", "--show-current")
         if not re.fullmatch(r"[A-Za-z0-9_./-]+", base) or await command(
             root, "status", "--porcelain"
         ):
             raise InvalidInput("请先切换到干净的目标分支")
         start = await command(root, "rev-parse", "HEAD")
-        if (await remote(root, repo, "git/ref/heads/" + base))["object"]["sha"] != start:
+        if (
+            not local
+            and (await remote(root, repo, "git/ref/heads/" + base))["object"]["sha"] != start
+        ):
             raise InvalidInput("本地提交未同步")
         key = uuid4().hex
         f = dict(
@@ -125,10 +132,11 @@ class Development:
             phase="issue",
             log="",
         )
-        issue = await remote(
-            root, repo, "issues", "POST", title=goal.strip().splitlines()[0][:120], body=goal
-        )
-        f["issue"] = issue["number"]
+        if not local:
+            issue = await remote(
+                root, repo, "issues", "POST", title=goal.strip().splitlines()[0][:120], body=goal
+            )
+            f["issue"] = issue["number"]
         await self.save(f)
         return await self.develop(f)
 
@@ -299,6 +307,67 @@ class Development:
         )
         return f
 
+    async def integrate(self, f):
+        """先在任务分支合成并重测，原工作区只允许快进。"""
+        if f["phase"] == "review":
+            await self.commit(f)
+        root, path = f["root"], f["path"]
+        await self.check(f)
+        if await command(root, "branch", "--show-current") != f["base"]:
+            raise InvalidInput("请切换回原目标分支")
+        if await command(root, "status", "--porcelain") or await command(
+            path, "status", "--porcelain"
+        ):
+            raise InvalidInput("请先处理原仓库或任务工作树中尚未提交的修改")
+        base = await command(root, "rev-parse", "HEAD")
+        if base != f["start"] and base != f.get("tested_base"):
+            await command(root, "merge-base", "--is-ancestor", f["start"], base)
+            # 合并冲突在 Git 对象库中检测，不向用户工作树写入冲突标记。
+            tree = (await command(path, "merge-tree", "--write-tree", base, f["sha"])).splitlines()[
+                0
+            ]
+            candidate = await command(
+                path,
+                "commit-tree",
+                tree,
+                "-p",
+                base,
+                "-p",
+                f["sha"],
+                "-m",
+                "Integrate " + f["branch"],
+            )
+            await command(path, "merge", "--ff-only", candidate)
+            f.update(sha=candidate, tree=tree, tested_base=base, needs_test=True)
+            await self.save(f)
+        if f.get("needs_test"):
+            try:
+                await verify(Path(path))
+            except Exception as exc:
+                f.update(
+                    log="合并验证失败，请修复后再测试。\n" + str(exc)[-2000:],
+                    phase="failed",
+                    start=base,
+                )
+                await self.save(f)
+                return f
+            if await command(path, "status", "--porcelain"):
+                raise InvalidInput("合并验证产生新变更，未更新原仓库")
+        await self.check(f)
+        if (
+            await command(root, "rev-parse", "HEAD") != base
+            or await command(root, "branch", "--show-current") != f["base"]
+            or await command(root, "status", "--porcelain")
+        ):
+            raise InvalidInput("目标分支发生变化，停止合并")
+        await command(root, "merge", "--ff-only", f["sha"])
+        f.update(phase="merged", merged=f["sha"])
+        await self.save(f)
+        await self.center.remember(
+            root, "经验", "已在本地验证并合并 " + f["branch"] + "\n" + f["goal"][:600], False
+        )
+        return f
+
     async def advance(self, key, action):
         async with self.lock:
             rows = await self.center.rows("SELECT payload FROM flows WHERE id=?", key)
@@ -321,8 +390,16 @@ class Development:
                 return await self.develop(f)
             if phase in {"develop", "failed", "review"} and action == "verify":
                 return await self.verify(f)
-            if action == "publish" and (
-                phase == "committed" or (phase == "review" and status == "done")
+            if (
+                not f["repo"]
+                and action == "integrate"
+                and (phase == "committed" or (phase == "review" and status == "done"))
+            ):
+                return await self.integrate(f)
+            if (
+                f["repo"]
+                and action == "publish"
+                and (phase == "committed" or (phase == "review" and status == "done"))
             ):
                 return await self.publish(f)
             if action == "merge" and phase == "pr":
