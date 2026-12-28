@@ -126,11 +126,15 @@
         })));
     }
   }
-  async function refresh(selected) {
+  async function refresh(selected, previous) {
     const stamp = ++generation;
     notice.hidden = true;
     nav.replaceChildren(); detail.replaceChildren(meta("正在读取…"));
-    const data = session ? await request("?"+new URLSearchParams({thread_id:session,brief:true,selected:selected || ""})) : {runs:[]};
+    const data = previous || (session ? await request("?"+new URLSearchParams({thread_id:session,brief:true,selected:selected || ""})) : {runs:[]});
+    if (previous) {
+      const full = await request("/detail?" + new URLSearchParams({thread_id:session,run_id:selected}));
+      data.runs = data.runs.map(r => r.id === selected ? full : r);
+    }
     if (stamp !== generation) return;
     $("runCount").textContent = data.runs.length + " 轮";
     detail.replaceChildren();
@@ -140,7 +144,7 @@
     }
     const run = data.runs.find(r => r.id === selected) || data.runs[0];
     for (const r of data.runs) {
-      const b = button(new Date(r.at).toLocaleString("zh-CN",{hour12:false}), () => refresh(r.id),"");
+      const b = button(new Date(r.at).toLocaleString("zh-CN",{hour12:false}), () => refresh(r.id,data),"");
       b.append(el("span","meta",labels[r.status] + " · " + ms(r.duration_ms)));
       b.setAttribute("aria-current", String(run === r));
       nav.append(b);

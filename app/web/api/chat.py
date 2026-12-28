@@ -85,6 +85,11 @@ async def timeline(thread_id: str, brief: bool = False, selected: str = ""):
     return Result.success(data=data)
 
 
+@router.get('/runs/detail')
+async def run_detail(thread_id: str, run_id: str):
+    return Result.success(data=await get_service().runs.detail(thread_id, run_id))
+
+
 @router.get('/runs/storage')
 async def storage(thread_id: str):
     return Result.success(data=await get_service().runs.storage(thread_id))
@@ -307,10 +312,10 @@ async def chat_history(
     start = max(0, end-limit) if limit else 0
     rows = view.messages[start:end]
     if brief:
-        rows = [m.model_copy(update={"tool_calls": [
+        rows = [m.model_copy(update={"content": m.content[:4000], "truncated": len(m.content)>4000, "tool_calls": [
             t.model_copy(update=dict(args={}, result=None, error=None, diff=None))
             for t in m.tool_calls
-        ]}) if m.tool_calls else m for m in rows]
+        ]}) if m.tool_calls or len(m.content)>4000 else m for m in rows]
     return Result.success(
         data=HistoryResponse(
             thread_id=thread_id, start=start, next_before=start or None,

@@ -179,6 +179,7 @@ class HistoryToolCall(BaseModel):
 class HistoryMessage(BaseModel):
     """历史消息，用于前端恢复既有会话。"""
 
+    truncated: bool = False
     role: str = Field(..., description="user 或 assistant")
     content: str
     id: str | None = None

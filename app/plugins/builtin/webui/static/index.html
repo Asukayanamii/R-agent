@@ -2273,10 +2273,25 @@ async function openThread(id) {
         const index = part.start + i;
         if (compaction && index === compaction.before) chunk.appendChild(compactionNote(compaction));
         let payload;
-        addStaticTurn(chunk, m.role, m.content, m.tool_calls || [], async callId => {
+        const parent = m.truncated ? el("div", "history-long") : chunk;
+        addStaticTurn(parent, m.role, m.content, m.tool_calls || [], async callId => {
           payload ??= loadHistory(id, index+1, true).catch(err => {payload=null; throw err;});
           return (await payload).messages[0]?.tool_calls?.find(c => c.id === callId);
         });
+        if (m.truncated) {
+          const expand = el("button","icon-btn","展开完整消息");
+          expand.onclick = async () => {
+            expand.disabled = true;
+            try {
+              const full = (await loadHistory(id,index+1,true)).messages[0];
+              if (!full || full.id !== m.id) throw Error();
+              parent.replaceChildren();
+              addStaticTurn(parent, full.role, full.content, full.tool_calls || []);
+            } catch { expand.textContent = "读取失败，点击重试"; expand.disabled = false; }
+          };
+          parent.append(expand);
+          chunk.append(parent);
+        }
       });
       older.onclick = async () => {
         older.disabled = true;

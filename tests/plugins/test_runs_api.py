@@ -49,6 +49,7 @@ def test_run_api_end_to_end(tmp_path, monkeypatch):
         assert history(brief=True)["messages"][index]["tool_calls"][0]["args"] == {}
         assert history(limit=1,before=index+1)["messages"][0]["tool_calls"][0]["args"]["content"] == "hello"
         query = {**thread, "run_id": run["id"]}
+        assert client.get("/chat/runs/detail",params=query).json()["data"]["spans"] == run["spans"]
         changes = client.get("/chat/runs/diff", params=query).json()["data"]
         assert len(changes) == 1 and changes[0]["created"]
         assert (
