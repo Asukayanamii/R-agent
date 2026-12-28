@@ -10,6 +10,9 @@ from app.agent.tools.diff import build_diff
 from app.common.exceptions import InvalidInput
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS resume_budget (
+    thread_id TEXT PRIMARY KEY, payload TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS run_guidance (
     thread_id TEXT PRIMARY KEY, advice TEXT NOT NULL, enabled INTEGER NOT NULL
 );
@@ -35,6 +38,12 @@ class Runs:
         await self.db.execute("PRAGMA foreign_keys=ON")
         await self.db.executescript(SCHEMA)
 
+    async def continuation(self, thread_id):
+        async with self.lock:
+            rows = await self.db.execute_fetchall(
+                "SELECT payload FROM resume_budget WHERE thread_id=?", (thread_id,))
+            return json.loads(rows[0][0]) if rows else {}
+
     async def save(self, turn):
         report = turn.report()
         async with self.lock:
@@ -46,6 +55,11 @@ class Runs:
                 )
                 report["checkpoints"], report["checkpoint_bytes"] = rows[0]
             try:
+                if turn.status == "pending" and turn.after:
+                    await self.db.execute("INSERT OR REPLACE INTO resume_budget VALUES(?,?)",
+                        (turn.thread_id, json.dumps(turn.continuation())))
+                elif turn.status in ("done", "limited", "partial"):
+                    await self.db.execute("DELETE FROM resume_budget WHERE thread_id=?", (turn.thread_id,))
                 if turn.guidance and turn.status in ("error", "limited"):
                     previous = await self.db.execute_fetchall(
                         "SELECT report FROM runs WHERE thread_id=? ORDER BY rowid DESC LIMIT 2",
@@ -169,6 +183,7 @@ class Runs:
 
     async def delete(self, thread_id):
         async with self.lock:
+            await self.db.execute("DELETE FROM resume_budget WHERE thread_id=?", (thread_id,))
             await self.db.execute("DELETE FROM run_guidance WHERE thread_id=?", (thread_id,))
             await self.db.execute("DELETE FROM runs WHERE thread_id=?", (thread_id,))
             await self.db.commit()

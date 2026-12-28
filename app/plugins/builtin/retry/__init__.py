@@ -336,6 +336,10 @@ async def ainvoke_with_retry(
             )
             turn = current_turn.get()
             if turn:
+                from app.agent.policy import exhausted
+                if exhausted(turn):
+                    raise
+                turn.calls += 1
                 turn.begin('retry', 'retry', label)
             await _sleep(delay)
             if turn:

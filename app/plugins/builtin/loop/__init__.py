@@ -22,6 +22,7 @@ from langgraph.prebuilt import tools_condition
 
 from app.agent.compaction.runtime import COMPACT_NODE
 from app.agent.nodes import make_model_node
+from app.agent.tool_calls import next_tool_step
 from app.harness.circuit import append_failures
 from app.harness.fragment import (
     COMPACTION,
@@ -110,7 +111,7 @@ def apply(ctx: Any) -> None:
                 router=tools_condition,
                 targets={'tools': 'tools', GRAPH_END: 'finish'},
             ),
-            EdgeSpec('tools', 'post_tools'),
+            EdgeSpec('tools', router=next_tool_step, targets={'more': 'tools', 'done': 'post_tools'}),
             EdgeSpec('post_tools', COMPACT_NODE),
             EdgeSpec('finish', END_NODE),
         ),

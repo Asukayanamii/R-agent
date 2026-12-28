@@ -22,7 +22,8 @@ graph TD;
 	agent -.-> tools;
 	compact --> agent;
 	stamp --> compact;
-	tools --> compact;
+	tools -. &nbsp;done&nbsp; .-> compact;
+	tools -. &nbsp;more&nbsp; .-> tools;
 	classDef default fill:#f2f0ff,line-height:1.2
 	classDef first fill-opacity:0
 	classDef last fill:#bfb6fc

@@ -36,6 +36,8 @@ def team_tool(ctx):
         routes = ctx.get("model_routes") or {}
         text = redact_secrets(material[:24000])
 
+        failures = []
+
         async def worker(role):
             model = routes.get("deep" if role == "correctness" else "fast", ctx.model)
             prompt = [
@@ -53,9 +55,15 @@ def team_tool(ctx):
                     turn.tokens += (answer.usage_metadata or {}).get("total_tokens", 0)
                 return f"[{role}] {answer.content}"
             except Exception as exc:
+                failures.append(role)
                 return f"[{role}] 审查失败（{type(exc).__name__}）"
 
         replies = await asyncio.gather(*(worker(role) for role in roles))
-        return truncate_head("\n\n".join(replies))
+        result = truncate_head("\n\n".join(replies))
+        if failures and turn:
+            turn.partial = True
+        if len(failures) == len(roles):
+            fail(result)
+        return result
 
     return review_team

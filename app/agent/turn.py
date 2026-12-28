@@ -35,11 +35,24 @@ class Turn:
     last_batch: str = ""
     consecutive: int = 0
     reason: str = ""
+    task_id: str = field(default_factory=lambda: uuid4().hex)
+    previous_calls: int = 0
+    partial: bool = False
     calls: int = 0
     model_name: str = ""
     tokens: int = 0
     static: dict = field(default_factory=dict)
     bindings: dict = field(default_factory=dict)
+
+    def continuation(self):
+        return {key: getattr(self, key) for key in (
+            "task_id", "route", "calls", "tokens", "last_batch", "consecutive", "partial")}
+
+    def restore(self, saved):
+        for key in self.continuation():
+            if key in saved:
+                setattr(self, key, saved[key])
+        self.previous_calls = self.calls
 
     def ms(self):
         return round((monotonic() - self.start) * 1000)
@@ -76,7 +89,7 @@ class Turn:
         elif kind == "message_end":
             self.usage = data.usage.model_dump()
             if self.status == "running":
-                self.status = "limited" if self.reason else "done"
+                self.status = "limited" if self.reason else "partial" if self.partial else "done"
 
     def report(self):
         for key in list(self.active):
@@ -100,7 +113,8 @@ class Turn:
             repeats=self.repeats,
             usage=self.usage,
             spans=self.spans,
-            model_calls=self.calls,
+            model_calls=self.calls - self.previous_calls,
+            task_id=self.task_id, task_calls=self.calls, task_tokens=self.tokens,
         )
 
 
