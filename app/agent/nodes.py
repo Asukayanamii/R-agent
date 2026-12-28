@@ -186,7 +186,7 @@ def make_model_node(
         scope = os.path.normcase(os.path.realpath(workspace or '.'))
         tools = [t for t in registry.snapshot()
                  if (getattr(t, 'metadata', None) or {}).get('scope') in (None, '', scope)]
-        tools = prompt_view.select(turn, tools, messages)
+        tools = prompt_view.select(turn, [] if turn and turn.review else tools, messages)
         if turn:
             if "recall_result" in turn.inventory:
                 messages = prompt_view.slim(turn, messages)
@@ -205,7 +205,7 @@ def make_model_node(
         if turn and binding in turn.bindings:
             model_with_tools = turn.bindings[binding][0]
         else:
-            model_with_tools = selected.bind_tools(tools)
+            model_with_tools = selected.bind_tools(tools) if tools else selected
             if turn:
                 turn.bindings[binding] = (model_with_tools, tools)
         call = {

@@ -44,6 +44,9 @@ class TaskCenter:
         CREATE INDEX IF NOT EXISTS jobs_due ON jobs(status,due);
         UPDATE jobs SET status='interrupted' WHERE status IN ('running','paused');
         """)
+        from .development import Development
+        self.dev = Development(self)
+        await self.dev.setup()
         self.worker = asyncio.create_task(self.schedule())
 
     async def stop(self):
@@ -62,6 +65,7 @@ class TaskCenter:
         root = root_of(workspace)
         return dict(
             root=root,
+            flows=await self.dev.list(root),
             notes=await self.rows(
                 "SELECT * FROM project_notes WHERE root=? ORDER BY rowid DESC", root
             ),
@@ -97,10 +101,12 @@ class TaskCenter:
         )
         return "\n".join(f"[{n['category']}] {n['body']}" for n in notes)[:4800]
 
-    async def enqueue(self, workspace, goal, due=0, route="auto"):
+    async def enqueue(self, workspace, goal, due=0, route="auto", review=False):
         if not goal.strip():
             raise InvalidInput("请填写任务目标")
         key = uuid4().hex
+        if review:
+            await self.db.execute("INSERT INTO reviews VALUES(?,'')", (key,))
         await self.db.execute(
             "INSERT INTO jobs VALUES(?,?,?,?,?,?,?)",
             (key, root_of(workspace), goal.strip(), due or time(), "queued", route, time()),
@@ -131,6 +137,12 @@ class TaskCenter:
         raise InvalidInput("当前状态不允许此操作，请刷新后重试")
 
     async def finish(self, turn):
+        if turn.review and turn.status == "done":
+            view = await self.service.history(turn.thread_id)
+            if view.messages and view.messages[-1].role == "assistant":
+                verdict = view.messages[-1].content.strip().partition("\n")[0].strip()
+                await self.db.execute("UPDATE reviews SET verdict=? WHERE job=? AND verdict=''",
+                    ("PASS" if verdict=="PASS" else "FIX",turn.thread_id))
         await self.db.execute(
             "UPDATE jobs SET status=? WHERE id=? AND status IN ('running','paused','pending','interrupted')",
             (turn.status, turn.thread_id),

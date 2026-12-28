@@ -129,6 +129,9 @@ async def invoke_call(
 
     除了中断，什么异常都在这里结束：模型照旧收到那句话，而失败由 status 标出来。
     """
+    from app.agent.turn import current_turn
+    if (turn := current_turn.get()) and turn.review:
+        return error_message(call["id"], "独立审查不能调用工具")
     if not approved.get(call["id"], True):
         logger.warning("工具被拒绝 name=%s", call["name"])
         return ToolMessage(content=REJECT_MESSAGE, tool_call_id=call["id"], status="error")
