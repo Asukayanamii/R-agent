@@ -11,6 +11,7 @@ Agent 执行器（LangGraph 实现）。
 """
 
 import logging
+from collections import OrderedDict
 from collections.abc import AsyncIterator
 from typing import Any
 from uuid import uuid4
@@ -59,6 +60,7 @@ class LangGraphRunner:
         self.runtime = runtime
         self.protocol = protocol
         self.checkpointer = runtime.checkpointer
+        self._snapshots = OrderedDict()
         # 压缩的全部旋钮（由 builtin/compaction 插件的配置提供；不传则引用总体配置）——
         # 手动 /chat/compact 与图内的 compact 节点用同一份设置，口径才不会分叉。
         self.compaction_settings = compaction_settings or CompactionSettings.from_app_config()
@@ -76,6 +78,34 @@ class LangGraphRunner:
         # 图的 superstep 上限：LangGraph 默认 25 步，而一个工具回合要花 3 步
         # （tools → compact → agent），默认值只够 7 个回合。取值理由见 nodes.RECURSION_LIMIT。
         return {"configurable": configurable, "recursion_limit": RECURSION_LIMIT}
+
+    def _remember(self, thread_id, version, snapshot):
+        self._snapshots.pop(thread_id, None)
+        if not snapshot or snapshot.next or snapshot.interrupts or not snapshot.config:
+            return
+        key = snapshot.config["configurable"].get("checkpoint_id")
+        messages = snapshot.values.get("messages", [])
+        if key and sum(len(m.content or "") for m in messages) <= 8_000_000:
+            self._snapshots[thread_id] = (version.id, key, snapshot)
+            if len(self._snapshots) > 3:
+                self._snapshots.popitem(last=False)
+
+    async def _snapshot(self, thread_id, workspace, version):
+        cached = self._snapshots.get(thread_id)
+        store = self.runtime.ctx.get("runs")
+        if cached and version.id == cached[0] and hasattr(store, "latest_checkpoint"):
+            if cached[1] == await store.latest_checkpoint(thread_id):
+                if self._snapshots.get(thread_id) is cached:
+                    self._snapshots.move_to_end(thread_id)
+                return cached[2]
+        snapshot = await version.graph.aget_state(self._config(thread_id, workspace))
+        self._remember(thread_id, version, snapshot)
+        return snapshot
+
+    async def history_and_pending(self, thread_id, workspace):
+        async with self.runtime.lease(thread_id, scope=workspace) as version:
+            snapshot = await self._snapshot(thread_id, workspace, version)
+        return build_history(snapshot.values), [to_interrupt_data(i) for i in snapshot.interrupts]
 
     async def stream(
         self, thread_id: str, message: str, workspace: str | None = None
@@ -102,6 +132,8 @@ class LangGraphRunner:
                 inputs=inputs,
             ):
                 yield event
+            if turn:
+                self._remember(thread_id, version, turn.final)
 
     def _change_notices(self, version: Any, values: dict) -> list[BaseModel]:
         """本轮开始时的"结构/能力变了"提示——相对这个会话上次落下的结构戳（§4.1 / §4.4）。
@@ -176,6 +208,8 @@ class LangGraphRunner:
                 inputs=Command(resume=value),
             ):
                 yield event
+            if turn:
+                self._remember(thread_id, version, turn.final)
 
     async def compact(self, thread_id: str) -> CompactionInfo | None:
         """
@@ -251,6 +285,7 @@ class LangGraphRunner:
         用 checkpointer 自带的 `adelete_thread`，它会同时清 `checkpoints` 与 `writes`
         两张表（实测确认）。自己写 SQL 很容易漏掉 writes。
         """
+        self._snapshots.pop(thread_id, None)
         await self.checkpointer.adelete_thread(thread_id)
         logger.debug("已删除检查点 thread=%s", thread_id)
 
@@ -283,7 +318,7 @@ class LangGraphRunner:
     ) -> tuple[list[InterruptData], bool]:
         """一次读取待确认项与悬空调用，避免同一入口重复反序列化检查点。"""
         async with self.runtime.lease(thread_id, scope=workspace or '') as version:
-            snapshot = await version.graph.aget_state(self._config(thread_id, workspace))
+            snapshot = await self._snapshot(thread_id, workspace, version)
         if (turn := current_turn.get()) and turn.thread_id == thread_id:
             turn.initial = version.graph, snapshot
         pending = [to_interrupt_data(item) for item in snapshot.interrupts]

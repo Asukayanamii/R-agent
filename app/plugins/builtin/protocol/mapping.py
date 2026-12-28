@@ -203,6 +203,7 @@ async def translate_events(
     # 中断不出现在 astream_events 里，只能跑完从状态快照读。
     snapshot = await graph.aget_state(config)
     if turn:
+        turn.final = snapshot
         turn.after = snapshot.config['configurable'].get('checkpoint_id', '')
         turn.pending = bool(snapshot.interrupts or unanswered_calls(snapshot.values.get('messages', [])))
         if turn.reason:

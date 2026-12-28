@@ -27,6 +27,7 @@ class Turn:
     before: str = ""
     after: str = ""
     initial: Any = None
+    final: Any = None
     pending: bool | None = None
     changes: dict = field(default_factory=dict)
     active: dict = field(default_factory=dict)

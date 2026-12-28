@@ -441,6 +441,11 @@ class ChatService:
         logger.info("放弃待确认 thread=%s 条数=%d", thread_id, count)
         return count
 
+    async def history_and_pending(self, thread_id):
+        if hasattr(self._runner, "history_and_pending"):
+            return await self._runner.history_and_pending(thread_id, await self._scope_workspace(thread_id))
+        return await self.history(thread_id), await self.pending_interrupts(thread_id)
+
     async def history(self, thread_id: str) -> HistoryView:
         return await self._runner.history(thread_id)
 

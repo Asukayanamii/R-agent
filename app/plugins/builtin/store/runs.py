@@ -38,6 +38,14 @@ class Runs:
         await self.db.execute("PRAGMA foreign_keys=ON")
         await self.db.executescript(SCHEMA)
 
+    async def latest_checkpoint(self, thread_id):
+        if not self.path or self.path == ":memory:":
+            return None
+        rows = await self.db.execute_fetchall(
+            "SELECT checkpoint_id FROM checkpoints WHERE thread_id=? AND checkpoint_ns='' "
+            "ORDER BY checkpoint_id DESC LIMIT 1", (thread_id,))
+        return rows[0][0] if rows else None
+
     async def continuation(self, thread_id):
         async with self.lock:
             rows = await self.db.execute_fetchall(

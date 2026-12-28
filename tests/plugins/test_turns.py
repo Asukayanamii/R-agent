@@ -190,3 +190,42 @@ async def test_batch_shares_scan_and_single_diff(tmp_path, monkeypatch):
         assert (tmp_path / "a").read_bytes() == b"B\nb\nc"
     finally:
         current_workspace.reset(token)
+
+
+async def test_cached_history_is_versioned_by_checkpoint(service, tmp_path, monkeypatch):
+    await service.set_workspace("s", str(tmp_path))
+    assert [e async for e in service.stream("s", "hello")]
+    runner = service._runner
+    view, pending = await service.history_and_pending("s")
+    assert len(view.messages) == 2 and not pending
+    graph = runner.runtime.versions.current.graph
+    await graph.aupdate_state(
+        runner._config("s"),
+        {"messages": [HumanMessage(content="later", id="later")]},
+        as_node="agent",
+    )
+    view, _ = await service.history_and_pending("s")
+    assert view.messages[-1].content == "later"
+    await service.delete_thread("s")
+    assert not (await service.history_and_pending("s"))[0].messages
+
+
+async def test_merge_compatibility_and_frequency():
+    from langchain_core.messages import RemoveMessage
+    from langgraph.graph import add_messages
+
+    from app.plugins.builtin.loop import MessageChannel, _merge_messages
+
+    writes = [[HumanMessage(content=str(i), id=str(i))] for i in range(8)]
+    for changes in (
+        writes,
+        writes + [[RemoveMessage(id="1")]],
+        writes + [[HumanMessage(content="new", id="3")]],
+    ):
+        expected = []
+        for write in changes:
+            expected = add_messages(expected, write)
+        assert _merge_messages([], changes) == expected
+    channel = MessageChannel(_merge_messages, snapshot_frequency=32)
+    channel.update([[HumanMessage(content="x" * 50000, id=str(i)) for i in range(50)]])
+    assert channel.snapshot_frequency == 96
