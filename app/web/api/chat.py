@@ -80,6 +80,27 @@ async def timeline(thread_id: str):
     return Result.success(data=await get_service().timeline(thread_id))
 
 
+@router.get('/runs/storage')
+async def storage(thread_id: str):
+    return Result.success(data=await get_service().runs.storage(thread_id))
+
+
+@router.delete('/runs/storage')
+async def clear_storage(thread_id: str):
+    return Result.success(data=await get_service().runs.storage(thread_id,clear=True))
+
+
+@router.get('/runs/archive')
+async def archive(thread_id: str):
+    handle=await get_service().runs.archive(thread_id)
+    def chunks():
+        with handle:
+            while block := handle.read(65536):
+                yield block
+    return StreamingResponse(chunks(),media_type="application/zip",headers={
+        "Content-Disposition": "attachment; filename=snapshots.zip", "Cache-Control":"no-store"})
+
+
 @router.get('/runs/diff')
 async def changes(thread_id: str, run_id: str):
     return Result.success(data=await get_service().runs.diff(thread_id, run_id))

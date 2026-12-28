@@ -8,6 +8,7 @@ import aiosqlite
 from app.agent.tools.common import redact_secrets
 from app.agent.tools.diff import build_diff
 from app.common.exceptions import InvalidInput
+from .snapshots import Snapshots, pack
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS resume_budget (
@@ -28,7 +29,7 @@ CREATE TABLE IF NOT EXISTS run_files (
 """
 
 
-class Runs:
+class Runs(Snapshots):
     def __init__(self, path):
         self.path = path
         self.lock = asyncio.Lock()
@@ -37,6 +38,7 @@ class Runs:
         self.db = await aiosqlite.connect(self.path or ":memory:")
         await self.db.execute("PRAGMA foreign_keys=ON")
         await self.db.executescript(SCHEMA)
+        await self.setup_snapshots()
 
     async def latest_checkpoint(self, thread_id):
         if not self.path or self.path == ":memory:":
@@ -54,6 +56,7 @@ class Runs:
 
     async def save(self, turn):
         report = turn.report()
+        packed = await asyncio.to_thread(pack, turn) if turn.changes else None
         async with self.lock:
             if self.path and self.path != ":memory:" and turn.after:
                 rows = await self.db.execute_fetchall(
@@ -86,14 +89,9 @@ class Runs:
                 await self.db.execute(
                     "INSERT INTO runs VALUES(?,?,?)", (turn.id, turn.thread_id, json.dumps(report))
                 )
-                await self.db.executemany(
-                    "INSERT INTO run_files(run_id,path,original,updated) VALUES(?,?,?,?)",
-                    [
-                        (turn.id, path, before, after)
-                        for path, (before, after) in turn.changes.items()
-                        if before != after
-                    ],
-                )
+                if packed:
+                    await self.save_files(packed)
+                    await self.trim(turn.thread_id)
                 await self.db.execute(
                     "DELETE FROM runs WHERE thread_id=? AND rowid NOT IN "
                     "(SELECT rowid FROM runs WHERE thread_id=? ORDER BY rowid DESC LIMIT 100)",
@@ -119,13 +117,6 @@ class Runs:
         for key, path, decision in files:
             by_id[key].setdefault("files", []).append(dict(path=path, decision=decision))
         return reports
-
-    async def files(self, thread_id, key):
-        return await self.db.execute_fetchall(
-            "SELECT f.path,f.original,f.updated,f.decision FROM run_files f JOIN runs r "
-            "ON r.id=f.run_id WHERE r.thread_id=? AND f.run_id=?",
-            (thread_id, key),
-        )
 
     async def diff(self, thread_id, key):
         async with self.lock:

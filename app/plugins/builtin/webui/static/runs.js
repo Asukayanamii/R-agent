@@ -173,6 +173,32 @@
     panel.showModal();
     refresh().catch(showError);
   };
+  $("runStorage").onclick = async () => {
+    const stamp = ++generation;
+    if (!session) return;
+    notice.hidden = true;
+    const query = "?" + new URLSearchParams({thread_id:session});
+    try {
+      const u = await request("/storage" + query);
+      if (stamp !== generation) return;
+      const bytes = x => x < 1048576 ? (x/1024).toFixed(1)+" KiB" : (x/1048576).toFixed(2)+" MiB";
+      detail.replaceChildren();
+      nav.querySelectorAll("button").forEach(b => b.setAttribute("aria-current", "false"));
+      const box = block("本会话的文件快照", meta(u.files+" 份 · "+u.decided+" 份已处理"));
+      const bar = el("progress","storageBar");
+      bar.max = Math.max(1,u.limit || u.raw,u.stored);
+      bar.value = u.stored;
+      bar.setAttribute("aria-label","快照存储占用");
+      box.append(meta("已存 "+bytes(u.stored)+"　原文 "+bytes(u.raw)+"　上限 "+(u.limit?bytes(u.limit):"未设置")),bar);
+      box.append(meta("归档包含修改前后的完整文件，可能含敏感内容。清理只移除已接受或已撤销的快照。"));
+      if (u.files) box.append(button("下载 ZIP",()=>{ location.href="/chat/runs/archive"+query; }));
+      if (u.decided) box.append(button("清理已处理快照",()=>confirmAction("清理","将永久删除这些快照，工作区文件保留。",async()=>{
+        const result = await fetch("/chat/runs/storage"+query,{method:"DELETE"});
+        if(!result.ok) throw Error("清理失败");
+        await refresh();
+      }),"action warn"));
+    } catch(error) { showError(error); }
+  };
   $("runRefresh").onclick = () => refresh().catch(showError);
   $("runClose").onclick = () => panel.close();
   panel.onclose = () => ++generation;
