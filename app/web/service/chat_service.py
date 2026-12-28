@@ -87,6 +87,9 @@ class ChatService:
     async def _observe(self, thread_id, stream, route='auto', *, resume=False):
         self._require_idle(thread_id)
         turn = Turn(thread_id, route)
+        db = getattr(self.runs, "path", None)
+        if db and str(db) != ":memory:":
+            turn.index_path = str(db) + ".symbols.db"
         self.active[thread_id] = turn
         try:
             if self.runs is not None:

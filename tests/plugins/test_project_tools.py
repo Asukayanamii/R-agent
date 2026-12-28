@@ -165,3 +165,20 @@ async def test_evaluation_opt_in_and_revert(ctx, tmp_path):
         await service.runs.save(Turn("t", status=status, guidance=advice))
     assert not await service.runs.guidance("t")
     assert (await service.runs.list("t"))[0]["guidance_disabled"]
+
+
+async def test_durable_symbols(ctx, tmp_path):
+    from app.plugins.builtin.project.index import explore, parse_file
+
+    src = tmp_path / "module.py"
+    src.write_text("def select(): return 1\ndef run(): return select()\n")
+    db = str(tmp_path / "index.db")
+    first = explore(tmp_path, "select", db_path=db)
+    assert first["callers"] == ["module.py:2 run"]
+    parse_file.cache_clear()
+    assert explore(tmp_path, "run", db_path=db)["callees"] == ["module.py:2 select"]
+    assert parse_file.cache_info().misses == 0
+    src.write_text("def other(): pass")
+    assert explore(tmp_path, "select", db_path=db)["definitions"] == []
+    src.unlink()
+    assert explore(tmp_path, "other", db_path=db)["removed"] == 1

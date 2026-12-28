@@ -126,6 +126,41 @@ async def get_symbol(symbol: str, path: str = ".") -> str:
     return render(await lookup(symbol, path, 40))
 
 
+def query_tool(name, description, keys):
+    @tool(name, description=description)
+    async def query(symbol: str, path: str = ".", limit: int = 25) -> str:
+        if not symbol.strip():
+            fail("请提供符号名")
+        data = await lookup(symbol, path, limit)
+        return render({key: data[key] for key in keys})
+
+    return query
+
+
+@tool
+async def project_map(path: str = ".", limit: int = 40) -> str:
+    """列出源文件及顶层符号，按需更新项目索引。"""
+    return render(await lookup("", path, limit))
+
+
+QUERIES = [
+    project_map,
+    query_tool("find_definition", "按名称查找可能的定义和源码片段。", ["definitions", "snippets"]),
+    query_tool("find_references", "按名称定位候选引用。", ["references"]),
+    query_tool(
+        "call_hierarchy",
+        "列出 Python 函数的直接调用者和被调用者，按名称匹配。",
+        ["callers", "callees"],
+    ),
+    query_tool(
+        "impact_analysis",
+        "列出符号变更可能触及的文件、直接调用与相关测试。",
+        ["affected_files", "callers", "related_tests"],
+    ),
+    query_tool("related_tests", "按符号的同名引用关联测试。", ["related_tests"]),
+]
+
+
 async def verify(root):
     checks = []
     if (
@@ -182,7 +217,7 @@ async def run_workflow(symbol: str = "", check: bool = False) -> str:
 
 def apply(ctx):
     ctx.tools.register(team_tool(ctx))
-    for fn in (git_inspect, explore_code, get_symbol, verify_changes, run_workflow):
+    for fn in (git_inspect, explore_code, get_symbol, verify_changes, run_workflow, *QUERIES):
         ctx.tools.register(fn)
 
 

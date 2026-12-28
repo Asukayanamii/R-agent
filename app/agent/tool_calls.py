@@ -47,7 +47,8 @@ def _workspace_token(config: dict):
 
 
 READ_ONLY = frozenset({"read", "read_many", "ls", "find", "grep", "get_current_time",
-                       "git_inspect", "get_symbol", "explore_code"})
+                       "git_inspect", "get_symbol", "explore_code", "project_map", "find_definition",
+                       "find_references", "call_hierarchy", "impact_analysis", "related_tests"})
 
 
 def remaining_calls(messages):

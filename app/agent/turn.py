@@ -16,6 +16,7 @@ class Turn:
     route: str = "auto"
     guidance: str = ""
     workspace: str = ""
+    index_path: str = ""
     id: str = field(default_factory=lambda: uuid4().hex)
     at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     start: float = field(default_factory=monotonic)
