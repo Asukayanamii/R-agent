@@ -37,7 +37,19 @@ def test_run_api_end_to_end(tmp_path, monkeypatch):
         assert "message_end" in result.text and target.read_bytes() == b"hello"
         run = client.get("/chat/runs", params=thread).json()["data"]["runs"][0]
         assert run["status"] == "done" and run["route"] == "fast"
+        def history(**opts):
+            return client.get("/chat/history", params={**thread, **opts}).json()["data"]
+
+        all_rows = history()["messages"]
+        recent = history(limit=1)
+        assert recent["messages"] == all_rows[-1:]
+        prev = history(before=recent["next_before"], limit=40)
+        assert prev["messages"] == all_rows[:-1] and prev["next_before"] is None
+        index = next(i for i,m in enumerate(all_rows) if m["tool_calls"])
+        assert history(brief=True)["messages"][index]["tool_calls"][0]["args"] == {}
+        assert history(limit=1,before=index+1)["messages"][0]["tool_calls"][0]["args"]["content"] == "hello"
         query = {**thread, "run_id": run["id"]}
+        assert client.get("/chat/runs/detail",params=query).json()["data"]["spans"] == run["spans"]
         changes = client.get("/chat/runs/diff", params=query).json()["data"]
         assert len(changes) == 1 and changes[0]["created"]
         assert (

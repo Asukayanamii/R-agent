@@ -1130,11 +1130,15 @@ const streamSkill = (name, args, threadId, ctx) =>
 const streamResume = (threadId, value, ctx) =>
   streamEvents("/chat/resume", { thread_id: threadId, value }, ctx);
 
-async function loadHistory(threadId) {
-  const res = await fetch(`/chat/history?thread_id=${encodeURIComponent(threadId)}`);
+async function loadHistory(threadId, before = null, detail = false) {
+  const params = new URLSearchParams({thread_id:threadId, limit:detail ? 1 : 40, brief:!detail});
+  if (before !== null) params.set("before", before);
+  const res = await fetch("/chat/history?" + params);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const body = await res.json();
   return {
+    start: body.data?.start ?? 0,
+    next: body.data?.next_before ?? null,
     messages: body.data?.messages || [],
     pending: body.data?.pending || [],
     compaction: body.data?.compaction || null,
@@ -1738,7 +1742,7 @@ function structNote(title, detail, summaryLabel) {
   return box;
 }
 
-function addStaticTurn(target, role, content, toolCalls = []) {
+function addStaticTurn(target, role, content, toolCalls = [], details) {
   if (role === "user") { addUserTurn(content, target); return; }
   const turn = el("div", "turn bot");
   turn.appendChild(el("div", "avatar", "AI"));
@@ -1750,6 +1754,23 @@ function addStaticTurn(target, role, content, toolCalls = []) {
     if (call.state === "failed") finishTool(t, "failed", call.error);
     else if (call.state === "pending") finishTool(t, "pending", call.error || "等待用户确认");
     else finishTool(t, "ok", call.result, call.diff);
+    if (details) {
+      let loaded = false;
+      t.head.onclick = async () => {
+        if (!t.card.classList.toggle("open") || loaded) return;
+        loaded = true;
+        t.body.textContent = "正在读取…";
+        try {
+          const full = await details(call.id);
+          if (!full) throw Error("会话已变化，请重新打开");
+          t.args = full.args;
+          finishTool(t, full.state, full.error ?? full.result, full.diff);
+        } catch (err) {
+          loaded = false;
+          t.body.textContent = "读取失败，重新展开可重试。 " + err.message;
+        }
+      };
+    }
     body.appendChild(t.card);
   }
 
@@ -2235,34 +2256,56 @@ async function openThread(id) {
   renderWorkspaceChip();
   clearList();
   try {
-    const { messages, pending, compaction } = await loadHistory(id);
+    const initial = await loadHistory(id);
+    const { pending, compaction } = initial;
     if (threadId !== id) return;
-    if (!messages.length && !pending.length) {
+    if (!initial.messages.length && !pending.length) {
       showEmpty();
       return;
     }
-    let first = messages.length;
     const older = el("button","icon-btn","加载更早的消息");
-    function page() {
-      const height = scroll.scrollHeight;
-      const top = scroll.scrollTop;
-      const next = Math.max(0,first - 40);
+    function page(part) {
+      const height = scroll.scrollHeight, top = scroll.scrollTop;
       const chunk = document.createDocumentFragment();
-      if (next > 0) chunk.append(older);
-      messages.slice(next,first).forEach((m, i) => {
-        // 分隔线使用全量历史中的下标，按页加载时只出现一次。
-        if (compaction && next + i === compaction.before) {
-          chunk.appendChild(compactionNote(compaction));
+      if (part.next !== null) chunk.append(older);
+      else older.remove();
+      part.messages.forEach((m, i) => {
+        const index = part.start + i;
+        if (compaction && index === compaction.before) chunk.appendChild(compactionNote(compaction));
+        let payload;
+        const parent = m.truncated ? el("div", "history-long") : chunk;
+        addStaticTurn(parent, m.role, m.content, m.tool_calls || [], async callId => {
+          payload ??= loadHistory(id, index+1, true).catch(err => {payload=null; throw err;});
+          return (await payload).messages[0]?.tool_calls?.find(c => c.id === callId);
+        });
+        if (m.truncated) {
+          const expand = el("button","icon-btn","展开完整消息");
+          expand.onclick = async () => {
+            expand.disabled = true;
+            try {
+              const full = (await loadHistory(id,index+1,true)).messages[0];
+              if (!full || full.id !== m.id) throw Error();
+              parent.replaceChildren();
+              addStaticTurn(parent, full.role, full.content, full.tool_calls || []);
+            } catch { expand.textContent = "读取失败，点击重试"; expand.disabled = false; }
+          };
+          parent.append(expand);
+          chunk.append(parent);
         }
-        addStaticTurn(chunk, m.role, m.content, m.tool_calls || []);
       });
+      older.onclick = async () => {
+        older.disabled = true;
+        try {
+          const prev = await loadHistory(id, part.next);
+          if (threadId === id && older.isConnected) page(prev);
+        } catch { older.textContent = "读取失败，点击重试"; }
+        finally { older.disabled = false; }
+      };
       list.prepend(chunk);
-      if (first === messages.length) toBottom();
+      if (part === initial) toBottom();
       else scroll.scrollTop = top + scroll.scrollHeight - height;
-      first = next;
     }
-    older.onclick = () => { older.remove(); page(); };
-    page();
+    page(initial);
 
     // 卡住的会话要能在这里继续确认，否则用户进来只见历史、无处可点
     if (pending.length) {

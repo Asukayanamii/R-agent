@@ -64,9 +64,14 @@ def windows(target, requests, *, tolerant=False):
     for span, block in zip(ranges, selected):
         starts.setdefault(span[0], []).append((sum(span), block))
     active = []
+    partial = False
     try:
+        large = target.stat().st_size > 1024 * 1024
         with target.open(encoding='utf8', errors='replace') as stream:
             for total, line in enumerate(stream, 1):
+                if large and not active and not starts:
+                    partial = True
+                    break
                 active.extend(starts.pop(total, ()))
                 if not active:
                     continue
@@ -84,11 +89,11 @@ def windows(target, requests, *, tolerant=False):
                 fail(error)
             out.append(error)
         else:
-            out.append(format_window(target, start, total, block['lines']))
+            out.append(format_window(target, start, total, block['lines'], partial))
     return out
 
 
-def format_window(target, start, total, window):
+def format_window(target, start, total, window, partial=False):
     width = len(str(start + len(window) - 1))
     numbered = []
     used = 0
@@ -103,6 +108,8 @@ def format_window(target, start, total, window):
     numbered = "\n".join(numbered)
     more = f"续读用 offset={consumed + 1}" if consumed < total else ""
     header = f"{rel(target)}（共 {total} 行，显示 {start}-{consumed}）"
+    if partial:
+        header = f"{rel(target)}（显示 {start}-{consumed}，总行数未统计）"
     text = truncate_head(numbered, more)
     if more and text == numbered:
         text += f"\n[{more}]"

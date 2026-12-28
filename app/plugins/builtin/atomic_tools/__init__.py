@@ -37,7 +37,8 @@ MAX_BATCH = 40
 @tool(response_format="content_and_artifact")
 async def apply_patch(edits: list[dict]) -> tuple[str, dict | None]:
     """跨文件精确替换。先验证全部 {path, old_string, new_string, replace_all?}，任一匹配失败都不写入。"""
-    return edit_batch(edits, atomic=True)
+    from app.agent.tools.changes import write_job
+    return await write_job(edit_batch, edits, atomic=True)
 
 
 @tool(response_format="content_and_artifact")
@@ -49,7 +50,8 @@ async def edit_many(edits: list[dict]) -> tuple[str, dict | None]:
     **任何一条失败就停在那里**，返回里写明"第几条、为什么、前面几条已应用"。
     匹配规则与 `edit` 完全一致（唯一性要求、行尾空白的宽松匹配、保留原换行风格）。
     """
-    return edit_batch(edits, atomic=False)
+    from app.agent.tools.changes import write_job
+    return await write_job(edit_batch, edits, atomic=False)
 
 
 def edit_batch(edits, *, atomic):

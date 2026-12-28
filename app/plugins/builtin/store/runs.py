@@ -36,6 +36,7 @@ class Runs(Snapshots):
 
     async def open(self):
         self.db = await aiosqlite.connect(self.path or ":memory:")
+        await self.db.execute("PRAGMA busy_timeout=10000")
         await self.db.execute("PRAGMA foreign_keys=ON")
         await self.db.executescript(SCHEMA)
         await self.setup_snapshots()
@@ -118,6 +119,16 @@ class Runs(Snapshots):
             by_id[key].setdefault("files", []).append(dict(path=path, decision=decision))
         return reports
 
+    async def detail(self, thread_id, key):
+        async with self.lock:
+            rows = await self.db.execute_fetchall(
+                "SELECT report FROM runs WHERE thread_id=? AND id=?", (thread_id, key))
+            if not rows:
+                raise InvalidInput("找不到本轮记录")
+            files = await self.db.execute_fetchall(
+                "SELECT path,decision FROM run_files WHERE run_id=?", (key,))
+        return dict(json.loads(rows[0][0]), files=[dict(path=p,decision=d) for p,d in files])
+
     async def diff(self, thread_id, key):
         async with self.lock:
             rows = await self.files(thread_id, key)
@@ -139,6 +150,17 @@ class Runs(Snapshots):
         return await asyncio.to_thread(render)
 
     async def decide(self, thread_id, key, path, action, workspace):
+        from app.agent.tools.changes import workspace_writer
+
+        async with workspace_writer(workspace):
+            task = asyncio.create_task(self._decide(thread_id, key, path, action, workspace))
+            try:
+                return await asyncio.shield(task)
+            except asyncio.CancelledError:
+                await asyncio.gather(task, return_exceptions=True)
+                raise
+
+    async def _decide(self, thread_id, key, path, action, workspace):
         from app.agent.tools.changes import restore
 
         async with self.lock:
@@ -154,10 +176,11 @@ class Runs(Snapshots):
             ]
             if not rows:
                 raise InvalidInput("没有待处理的变更")
-            if action == "undo":
-                await asyncio.to_thread(restore, workspace, rows)
-            elif action != "accept":
-                raise InvalidInput("未知的变更操作")
+        if action == "undo":
+            await asyncio.to_thread(restore, workspace, rows)
+        elif action != "accept":
+            raise InvalidInput("未知的变更操作")
+        async with self.lock:
             await self.db.executemany(
                 "UPDATE run_files SET decision=? WHERE run_id=? AND path=?",
                 [(action, key, row[0]) for row in rows],

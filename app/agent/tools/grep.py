@@ -4,6 +4,7 @@ import asyncio
 import fnmatch
 import re
 import itertools
+from collections import deque
 import os
 import shutil
 import subprocess
@@ -121,7 +122,8 @@ def _grep_sync(
 ) -> str:
     """在工作线程里执行同步扫盘与正则匹配，避免阻塞 asyncio 事件循环。"""
     candidates = [target] if target.is_file() else walk_files(target)
-    lead, trail = max(0, int(before)), max(0, int(after))
+    max_results = max(1, min(2000, max_results))
+    lead, trail = (min(max_results, max(0, int(n))) for n in (before, after))
 
     hits: list[str] = []
     reached_limit = False
@@ -130,25 +132,28 @@ def _grep_sync(
         if looks_binary(item):
             continue
         try:
-            text = item.read_text(encoding="utf-8", errors="replace")
+            with item.open(encoding="utf-8", errors="replace") as stream:
+                previous = deque(maxlen=lead)
+                until = 0
+                name = rel(item)
+                for number, raw in enumerate(stream, 1):
+                    line = raw.rstrip("\n")
+                    matched = regex.search(line)
+                    short = line.strip()[:200]
+                    if matched:
+                        hits.extend(previous)
+                        previous.clear()
+                        hits.append(f"{name}:{number}: {short}")
+                        until = number + trail
+                    elif number <= until:
+                        hits.append(f"{name}:{number}- {short}")
+                    elif lead:
+                        previous.append(f"{name}:{number}- {short}")
+                    if len(hits) >= max_results:
+                        reached_limit = True
+                        break
         except OSError:
             continue
-        lines = text.splitlines()
-        shown: set[int] = set()
-        for index, line in enumerate(lines):
-            if not regex.search(line):
-                continue
-            first, last = max(0, index - lead), min(len(lines) - 1, index + trail)
-            for cursor in range(first, last + 1):
-                marker = ":" if cursor == index else "-"      # `:` 是命中行，`-` 是上下文
-                number = cursor + 1
-                if cursor in shown and cursor != index:
-                    continue
-                shown.add(cursor)
-                hits.append(f"{rel(item)}:{number}{marker} {lines[cursor].strip()[:200]}")
-            if len(hits) >= max_results:
-                reached_limit = True
-                break
         if reached_limit:
             break
 
