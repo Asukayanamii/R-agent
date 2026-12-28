@@ -1,0 +1,192 @@
+"""本机单实例队列。运行态由会话驱动，不代替用户回答审批。"""
+
+import asyncio
+import logging
+import os
+from contextlib import aclosing
+from pathlib import Path
+from time import time
+from uuid import uuid4
+
+import aiosqlite
+
+from app.common.config import PROJECT_ROOT
+from app.common.exceptions import InvalidInput
+
+logger = logging.getLogger(__name__)
+
+
+def root_of(value):
+    path = Path(value or PROJECT_ROOT).expanduser().resolve()
+    if not path.is_dir():
+        raise InvalidInput("工作区不存在")
+    return os.path.normcase(str(path))
+
+
+class TaskCenter:
+    def __init__(self, service):
+        self.service = service
+        self.gates = {}
+        self.running = {}
+        self.wake = asyncio.Event()
+
+    async def start(self):
+        self.db = await aiosqlite.connect(
+            self.service.runs.path or ":memory:", isolation_level=None, timeout=10
+        )
+        self.db.row_factory = aiosqlite.Row
+        await self.db.executescript("""
+        CREATE TABLE IF NOT EXISTS project_notes(
+            id TEXT PRIMARY KEY,root TEXT,category TEXT,body TEXT,enabled INTEGER);
+        CREATE INDEX IF NOT EXISTS notes_root ON project_notes(root);
+        CREATE TABLE IF NOT EXISTS jobs(
+            id TEXT PRIMARY KEY,root TEXT,goal TEXT,due REAL,status TEXT,route TEXT,created REAL);
+        CREATE INDEX IF NOT EXISTS jobs_due ON jobs(status,due);
+        UPDATE jobs SET status='interrupted' WHERE status IN ('running','paused');
+        """)
+        self.worker = asyncio.create_task(self.schedule())
+
+    async def stop(self):
+        self.worker.cancel()
+        await asyncio.gather(self.worker, return_exceptions=True)
+        tasks = list(self.running.values())
+        for child in tasks:
+            child.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await self.db.close()
+
+    async def rows(self, query, *args):
+        return [dict(r) for r in await self.db.execute_fetchall(query, args)]
+
+    async def overview(self, workspace):
+        root = root_of(workspace)
+        return dict(
+            root=root,
+            notes=await self.rows(
+                "SELECT * FROM project_notes WHERE root=? ORDER BY rowid DESC", root
+            ),
+            jobs=await self.rows(
+                "SELECT * FROM jobs WHERE root=? ORDER BY status IN ('queued','held','running','paused','pending') DESC,created DESC LIMIT 100",
+                root,
+            ),
+        )
+
+    async def remember(self, workspace, category, body, enabled, key=""):
+        root = root_of(workspace)
+        if not body.strip():
+            raise InvalidInput("请填写记忆内容")
+        if key:
+            changed = await self.db.execute(
+                "UPDATE project_notes SET category=?,body=?,enabled=? WHERE root=? AND id=?",
+                (category, body.strip(), enabled, root, key),
+            )
+            if not changed.rowcount:
+                raise InvalidInput("该项目中不存在此记忆")
+        else:
+            key = uuid4().hex
+            await self.db.execute(
+                "INSERT INTO project_notes VALUES(?,?,?,?,?)",
+                (key, root, category, body.strip(), enabled),
+            )
+        return key
+
+    async def prompt(self, workspace):
+        notes = await self.rows(
+            "SELECT category,body FROM project_notes WHERE root=? AND enabled=1 ORDER BY rowid DESC LIMIT 20",
+            os.path.normcase(str(Path(workspace).resolve())),
+        )
+        return "\n".join(f"[{n['category']}] {n['body']}" for n in notes)[:4800]
+
+    async def enqueue(self, workspace, goal, due=0, route="auto"):
+        if not goal.strip():
+            raise InvalidInput("请填写任务目标")
+        key = uuid4().hex
+        await self.db.execute(
+            "INSERT INTO jobs VALUES(?,?,?,?,?,?,?)",
+            (key, root_of(workspace), goal.strip(), due or time(), "queued", route, time()),
+        )
+        self.wake.set()
+        return key
+
+    async def action(self, key, action):
+        mappings = {
+            "pause": {"queued": "held", "running": "paused"},
+            "resume": {"held": "queued", "paused": "running"},
+            "cancel": dict.fromkeys(("queued", "held", "paused", "running"), "cancelled"),
+        }
+        for before, after in mappings.get(action, {}).items():
+            changed = await self.db.execute(
+                "UPDATE jobs SET status=? WHERE id=? AND status=?", (after, key, before)
+            )
+            if changed.rowcount:
+                if key in self.gates:
+                    if action == "pause":
+                        self.gates[key].clear()
+                    elif action == "resume":
+                        self.gates[key].set()
+                    else:
+                        self.running[key].cancel()
+                self.wake.set()
+                return after
+        raise InvalidInput("当前状态不允许此操作，请刷新后重试")
+
+    async def finish(self, turn):
+        await self.db.execute(
+            "UPDATE jobs SET status=? WHERE id=? AND status IN ('running','paused','pending','interrupted')",
+            (turn.status, turn.thread_id),
+        )
+
+    async def schedule(self):
+        while True:
+            self.wake.clear()
+            try:
+                if not self.running:
+                    rows = await self.rows(
+                        "SELECT * FROM jobs WHERE status='queued' AND due<=? ORDER BY due,created LIMIT 1",
+                        time(),
+                    )
+                    if rows:
+                        row = rows[0]
+                        key = row["id"]
+                        changed = await self.db.execute(
+                            "UPDATE jobs SET status='running' WHERE id=? AND status='queued'",
+                            (key,),
+                        )
+                        if changed.rowcount:
+                            gate = self.gates[key] = asyncio.Event()
+                            gate.set()
+                            task = self.running[key] = asyncio.create_task(self.execute(row))
+                            task.add_done_callback(lambda t, k=key: self.release(k))
+                await asyncio.wait_for(self.wake.wait(), timeout=1)
+            except TimeoutError:
+                pass
+            except Exception:
+                logger.exception("任务队列读取失败")
+                await asyncio.sleep(2)
+
+    def release(self, key):
+        self.running.pop(key, None)
+        self.gates.pop(key, None)
+        self.wake.set()
+
+    async def execute(self, row):
+        key = row["id"]
+        try:
+            if root_of(row["root"]) != row["root"]:
+                raise InvalidInput("工作区路径已改变")
+            await self.service.set_workspace(key, row["root"])
+            async with aclosing(self.service.stream(key, row["goal"], row["route"])) as events:
+                async for _ in events:
+                    pass
+        except asyncio.CancelledError:
+            await self.db.execute(
+                "UPDATE jobs SET status='interrupted' WHERE id=? AND status IN ('running','paused')",
+                (key,),
+            )
+            raise
+        except Exception:
+            logger.exception("后台任务失败 %s", key)
+            await self.db.execute(
+                "UPDATE jobs SET status='error' WHERE id=? AND status IN ('running','paused')",
+                (key,),
+            )

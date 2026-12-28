@@ -1,0 +1,60 @@
+from datetime import datetime
+from typing import Literal
+
+from fastapi import APIRouter
+from pydantic import BaseModel, Field
+
+from app.web.result.result import Result
+from app.web.service.task_center import root_of
+
+
+class Note(BaseModel):
+    workspace: str
+    id: str = ""
+    category: Literal["架构", "约定", "决策", "经验"]
+    body: str = Field(min_length=1, max_length=1200)
+    enabled: bool = True
+
+
+class Job(BaseModel):
+    workspace: str
+    goal: str = Field(min_length=1, max_length=16000)
+    due: datetime | None = None
+    route: Literal["auto", "fast", "main", "deep"] = "auto"
+
+
+def task_routes(get_service):
+    router = APIRouter(prefix="/tasks")
+
+    @router.get("")
+    async def overview(workspace: str):
+        return Result.success(data=await get_service().center.overview(workspace))
+
+    @router.post("/notes")
+    async def remember(data: Note):
+        return Result.success(
+            data=await get_service().center.remember(
+                data.workspace, data.category, data.body, data.enabled, data.id
+            )
+        )
+
+    @router.delete("/notes/{key}")
+    async def forget(key: str, workspace: str):
+        await get_service().center.db.execute(
+            "DELETE FROM project_notes WHERE id=? AND root=?", (key, root_of(workspace))
+        )
+        return Result.success(data=True)
+
+    @router.post("")
+    async def enqueue(data: Job):
+        return Result.success(
+            data=await get_service().center.enqueue(
+                data.workspace, data.goal, data.due.timestamp() if data.due else 0, data.route
+            )
+        )
+
+    @router.post("/{key}/{action}")
+    async def change(key: str, action: Literal["pause", "resume", "cancel"]):
+        return Result.success(data=await get_service().center.action(key, action))
+
+    return router

@@ -1,0 +1,102 @@
+(() => {
+  const $ = id => document.getElementById(id);
+  const dialog=$("tasks"), editor=$("taskComposer"), list=$("taskItems"), tabs=$("taskTabs"), error=$("taskError");
+  const labels={queued:"排队中",held:"已暂停",running:"执行中",paused:"暂停中",cancelled:"已取消",interrupted:"已中断",done:"已完成",pending:"等待确认",partial:"部分完成",limited:"达到预算",error:"失败"};
+  let root, view, timer, version=0, last;
+  async function api(path="",data,method) {
+    const response=await fetch("/chat/tasks"+path,{method:method || (data?"POST":"GET"),
+      headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
+    const body=await response.json();
+    if (!response.ok || body.code) throw Error(body.message || body.detail?.[0]?.msg || "操作失败");
+    return body.data;
+  }
+  function button(title,fn,cls=""){
+    const b=el("button",cls,title);
+    b.onclick=async()=>{
+      b.disabled=true; error.textContent="";
+      try { await fn(); } catch(e){error.textContent=e.message;} finally{b.disabled=false;}
+    };
+    return b;
+  }
+  const row=(...nodes)=>{const r=el("div","actions");r.append(...nodes);return r;};
+  function input(label,type="text"){
+    const node=el("input");node.type=type;node.placeholder=label;node.setAttribute("aria-label",label);return node;
+  }
+  function area(label,max=16000){
+    const text=el("textarea");text.placeholder=label;text.maxLength=max;text.setAttribute("aria-label",label);return text;
+  }
+  async function open(id){
+    if(busy) throw Error("请先等待当前会话结束");
+    dialog.close();await loadThreads();await openThread(id);
+  }
+  function compose(note){
+    editor.replaceChildren();
+    if(view==="jobs"){
+      const goal=area("描述要完成的任务，例如检查最近提交并列出缺少的测试");
+      const due=input("预约执行时间","datetime-local");
+      editor.append(goal,row(el("small","","本地时间"),due,button("添加任务",async()=>{
+        await api("",{workspace:root,goal:goal.value,due:due.value?new Date(due.value).toISOString():null,route:$("modelRoute").value});
+        goal.value="";due.value="";await refresh();
+      },"primary")),el("small","","时间留空即排队。应用运行时执行，需审批时请打开会话。暂停在下一步生效。"));
+    } else if(view==="notes"){
+      const body=area("记录架构、约定、已确认的决策或踩坑经验",1200);
+      const category=el("select");category.setAttribute("aria-label","记忆分类");
+      for(const name of ["架构","约定","决策","经验"]) category.append(el("option","",name));
+      if(note){body.value=note.body;category.value=note.category;}
+      editor.append(body,row(category,button(note?"更新记忆":"保存并启用",async()=>{
+        await api("/notes",{workspace:root,id:note?.id||"",body:body.value,category:category.value,enabled:note?!!note.enabled:true});
+        compose();await refresh();
+      },"primary")),el("small","","启用的记忆会随本项目对话发送给模型，最多 20 条、合计 4800 字符。请勿填写密钥。"));
+      if(note)editor.append(button("放弃编辑",()=>compose()));
+    } else views[view].compose();
+  }
+  function draw(item){
+    const card=el("article"), actions=row();
+    if(view==="notes"){
+      card.append(row(el("span","state",item.category),el("small","",item.enabled?"已启用":"已停用")),el("p","",item.body));
+      actions.append(button("编辑",()=>compose(item)),button(item.enabled?"停用":"启用",async()=>{
+        await api("/notes",{...item,enabled:!item.enabled,workspace:root});await refresh();
+      }),button("删除",async()=>{
+        if(!confirm("删除这条项目记忆？"))return;
+        await api("/notes/"+item.id+"?"+new URLSearchParams({workspace:root}),undefined,"DELETE");compose();await refresh();
+      }));
+    } else {
+      const s=item.status;
+      card.append(row(el("span","state",labels[s]||s),el("small","",new Date(item.due*1000).toLocaleString())),el("p","",item.goal));
+      const action=(title,verb)=>button(title,async()=>{
+        await api("/"+item.id+"/"+verb,{});await refresh();
+      });
+      if(["held","paused"].includes(s)) actions.append(action("继续","resume"));
+      if(["running","queued"].includes(s)) actions.append(action("暂停","pause"));
+      if(["held","queued","running","paused"].includes(s)) actions.append(action("取消","cancel"));
+      if(!["queued","held","cancelled","running","paused"].includes(s))actions.append(button("打开会话",()=>open(item.id)));
+    }
+    card.append(actions);return card;
+  }
+  const views={};
+  async function refresh(){
+    const stamp=++version;
+    clearTimeout(timer);
+    const data=await api("?"+new URLSearchParams({workspace:root}));
+    if(stamp!==version||!dialog.open)return;
+    const items=data[view]||[], key=JSON.stringify(items);
+    if(key!==last) {
+      last=key;list.replaceChildren(...items.map(views[view]?.draw || draw));
+      if(!items.length)list.append(el("small","",view==="notes"?"还没有项目记忆。":"这里还没有记录。"));
+    }
+    if(view!=="notes")timer=setTimeout(()=>refresh().catch(e=>error.textContent=e.message),3000);
+  }
+  async function show(name){
+    view=name; last=null; error.textContent="";
+    for(const b of tabs.children)b.setAttribute("aria-pressed",String(b.dataset.view===view));
+    list.replaceChildren();compose();await refresh();
+  }
+  tabs.onclick=e=>{if(e.target.dataset.view)show(e.target.dataset.view).catch(e=>error.textContent=e.message);};
+  $("tasksBtn").onclick=()=>{
+    root=activeWorkspace()||defaultWs?.path||"";
+    $("taskRoot").textContent=root;dialog.showModal();show("jobs").catch(e=>error.textContent=e.message);
+  };
+  $("tasksClose").onclick=()=>dialog.close();
+  dialog.onclose=()=>{clearTimeout(timer);version++;};
+  window.taskPanel={api,editor,input,area,button,row,refresh,open,views,workspace:()=>root};
+})();

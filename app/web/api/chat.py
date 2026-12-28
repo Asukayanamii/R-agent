@@ -20,7 +20,10 @@ from app.harness.events import (
 )
 from app.web.result.result import Result
 
+from app.web.api.tasks import task_routes
+
 router = APIRouter(prefix="/chat", tags=["chat"])
+router.include_router(task_routes(get_service))
 
 EVENT_DOC = """
 每帧 data 形如 {"type": ..., "data": {...}}。

@@ -878,6 +878,7 @@
   #events .ev .ty { color: var(--text); font-weight: 600; }
 </style>
 <link rel="stylesheet" href="./runs.css">
+<link rel="stylesheet" href="./tasks.css">
 </head>
 <body>
 
@@ -905,6 +906,7 @@
       <option value="auto">自动路由</option><option value="main">主模型</option>
       <option value="fast">快速模型</option><option value="deep">深度模型</option>
     </select>
+    <button class="icon-btn" id="tasksBtn">任务中心</button>
     <button class="icon-btn" id="runsBtn">运行记录</button>
     <button class="icon-btn" id="pluginBtn">插件</button>
     <button class="icon-btn" id="logBtn">事件</button>
@@ -950,6 +952,14 @@
   <div class="pl-list" id="plList"></div>
 </div>
 
+<dialog id="tasks" aria-labelledby="tasksTitle">
+  <header><strong id="tasksTitle">任务中心</strong><button id="tasksClose">关闭</button></header>
+  <div id="taskRoot"></div>
+  <nav id="taskTabs"><button data-view="jobs">后台任务</button><button data-view="notes">项目记忆</button></nav>
+  <div role="alert" id="taskError"></div>
+  <section id="taskComposer"></section>
+  <section id="taskItems"></section>
+</dialog>
 <dialog id="runPanel" aria-labelledby="runTitle">
   <header><strong id="runTitle">运行记录</strong><span id="runCount"></span>
     <button class="icon-btn" id="runStorage">快照空间</button>
@@ -3045,5 +3055,6 @@ try {
 })();
 </script>
 <script src="./runs.js"></script>
+<script src="./tasks.js"></script>
 </body>
 </html>
