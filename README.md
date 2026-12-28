@@ -99,7 +99,8 @@ START → stamp → [entry] → compact → [pre_model] → agent → [post_mode
 
 ### 两级插件库与热重载
 
-* **全局库**（`PLUGINS_DIR`，默认 `~/.r-agent/plugins`）：`.py` / `.json` 放入即信任并装载。
+* **全局库**（`PLUGINS_DIR`，默认 `~/.r-agent/plugins`）中的 `.py`、`.json` 和 `.plugin.json` 放入即信任并装载。
+* **[外部插件与 MCP](docs/出进程插件设计.md)** 支持本地 stdio 工具。加载 `.plugin.json` 会启动声明的程序，每次工具执行另需确认。只加载可信程序。
 * **工作区库**（`<工作区>/.r-agent/plugins/`，需开启 `PLUGINS_WORKSPACE=1`）：按会话工作区隔离；所有文件必须出现在 `<工作区>/.r-agent/plugins.json` 的 `trusted` 清单中才会被装载（该清单在沙箱中为硬阻断区，Agent 不可自行修改）。
 * **热重载与生效时机**：`PLUGIN_WATCH=1` 时每秒按内容指纹轮询；工具与静态资产装载即生效，图片段变更在**下一个回合边界**换图；修改提供服务的 `.py` 插件后会自动标记结构失效并在下一回合边界重合成，无需手动碰 `.json`。
 * **前端管理面板**：点击调试页面顶部「插件」按钮，可直接查看全量插件状态（`ACTIVE` / `PENDING` / `FAILED` / `待批准` / `已停用`），并执行启用/批准、停用、重载与删除操作。

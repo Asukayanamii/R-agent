@@ -2,7 +2,8 @@
 
 来源与信任（§5.1）：
 
-- 全局库 `PLUGINS_DIR`：`*.py`（可编程）/ `*.json`（纯声明片段），**装载即信任**；
+- 全局库 `PLUGINS_DIR`：`*.py`（可编程）/ `*.json`（纯声明片段）/ `*.plugin.json`
+  （**出进程插件**的接入声明，装载时会启动外部程序），**装载即信任**；
 - 工作区库 `<工作区>/.r-agent/plugins/`：只有配了 `PLUGINS_WORKSPACE` 才扫；每个文件还要
   出现在该工作区的授权清单（`<工作区>/.r-agent/plugins.json` 的 `trusted`）里才装载——
   没列出的点名报"待批准"，这就是"首次需审批、按工作区持久化"的落点。
@@ -36,6 +37,11 @@ from app.harness.composer import PLUGIN_SCOPE
 from app.harness.fragment import StructureError, fragment_from_dict
 from app.kernel import Context
 from app.kernel.utils import call_plugin
+from app.plugins.builtin.outproc import attach as attach_outproc
+from app.plugins.builtin.outproc.declaration import (
+    SUFFIX as OUTPROC_SUFFIX,
+    parse as parse_declaration,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +49,7 @@ CONFIG_DIR = '.r-agent'
 PLUGIN_SUBDIR = 'plugins'
 TRUST_FILE = 'plugins.json'
 SUFFIXES = ('.py', '.json')
+"""库里的文件后缀。`.plugin.json` 也是 `.json` 后缀——按**名字**再分一次，见 `_compile`。"""
 
 SOURCE_GLOBAL = '全局'
 SOURCE_WORKSPACE = '工作区'
@@ -235,7 +242,7 @@ class PluginDiscovery:
                 rows.setdefault(
                     path.name,
                     {
-                        'name': path.stem.lstrip('_'),
+                        'name': self._display_name(path),
                         'source': source,
                         'file': path.name,
                         'state': '已停用',
@@ -385,6 +392,11 @@ class PluginDiscovery:
         `.py` 在这里被执行——所以工作区那份必须先批准。带 `default_config()` 的用它给的**基础配置**
         （与内置插件走容器时同一条约定：默认值通常引用 `.env`）；没有它就只吃 `Config` 里的 schema 默认值。
         """
+        # `.plugin.json` 也是 `.json` 后缀，所以先按**名字**认出来：它既不是片段声明、
+        # 也不是可编程插件，而是「出进程插件」的接入声明（装载时启动外部程序，
+        # 信任规则与 `.py` 一致）。
+        if path.name.endswith(OUTPROC_SUFFIX):
+            return self._outproc_plugin(path), None
         if path.suffix == '.json':
             return self._json_plugin(path), None
         return self._python_plugin(path)
@@ -407,6 +419,36 @@ class PluginDiscovery:
             ctx.structure.contribute(fragment)
 
         return {'apply': apply, 'name': self._plugin_name(path)}
+
+    def _outproc_plugin(self, path: Path) -> dict:
+        """出进程插件的接入声明 → 一个独立 fiber（它的 apply 就是桥的 `attach`）。
+
+        校验全部放在**装载口**：形状错、协议版本不认识、transport 没实现，都在这里点名拒绝。
+        理由与片段校验同源——不让人批准一个注定装不上的文件，更不该等到第一次调用才炸。
+        """
+        try:
+            payload = json.loads(path.read_text(encoding='utf-8'))
+        except json.JSONDecodeError as error:
+            raise StructureError('DECL_OUTPROC', f'{path.name} 不是合法 JSON：{error}') from error
+        scope = self.scope
+        if self.workspace and path.parent == self._workspace_dir():
+            scope = scope or scope_of(self.workspace)
+        declaration = parse_declaration(payload, path=path, scope=scope)
+
+        async def apply(ctx: Context, config: Any = None) -> None:
+            await attach_outproc(ctx, declaration)
+
+        return {'apply': apply, 'name': self._plugin_name(path), 'inject': ['tools']}
+
+    @staticmethod
+    def _display_name(path: Path) -> str:
+        """停用行里显示的名字：复合后缀（`.plugin.json`）要去掉，`_` 前缀也去掉。"""
+        stem = (
+            path.name[: -len(OUTPROC_SUFFIX)]
+            if path.name.endswith(OUTPROC_SUFFIX)
+            else path.stem
+        )
+        return stem.lstrip('_')
 
     def _plugin_name(self, path: Path) -> str:
         """插件名带上作用域：两个工作区里有同名文件也不冲突（内核按名字认插件）。"""
