@@ -2,7 +2,7 @@
 (() => {
   const $ = id => document.getElementById(id);
   const panel = $("runPanel"), detail = $("runDetail"), nav = $("runList"), notice = $("runAlert");
-  const labels = {done:"已完成", pending:"待确认", limited:"已暂停", cancelled:"已取消", error:"失败"};
+  const labels = {done:"已完成", partial:"部分完成", pending:"待确认", limited:"已暂停", cancelled:"已取消", error:"失败"};
   const ms = n => n < 1000 ? n + " ms" : (n / 1000).toFixed(2) + " s";
   const percent = (n,d) => d ? Math.round(100 * n / d) + "%" : "—";
   let session, generation = 0;
@@ -150,6 +150,7 @@
     detail.append(header, meta("模型 " + run.model_calls + " 次　首次正文 " + (run.first_text_ms == null ? "—" : ms(run.first_text_ms)) +
        "　重复工具 " + run.repeats + " 次"), meta("输入 " + (u.input_tokens || 0) + "　输出 " + (u.output_tokens || 0) +
        "　缓存 " + percent(u.cached_tokens,u.input_tokens) + (run.estimated_cost == null ? "" : "　估算费用 " + run.estimated_cost)));
+    if (run.task_calls != null) detail.append(meta("任务累计 " + run.task_calls + " 次模型调用 · " + run.task_tokens + " tokens"));
     if (run.checkpoints != null) detail.append(meta("检查点 " + run.checkpoints + " 个　" +
        (run.checkpoint_bytes/1024).toFixed(1) + " KiB　图版本 " + run.graph.slice(0,12)));
     if (run.guidance_disabled) detail.append(meta("连续三次失败或达到限制，本会话的建议已自动停用。"));

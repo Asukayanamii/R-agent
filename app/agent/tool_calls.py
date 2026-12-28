@@ -46,6 +46,25 @@ def _workspace_token(config: dict):
     return current_workspace.set(Path(workspace))
 
 
+READ_ONLY = frozenset({"read", "read_many", "ls", "find", "grep", "get_current_time",
+                       "git_inspect", "get_symbol", "explore_code"})
+
+
+def remaining_calls(messages):
+    """只认最近一次模型输出之后的回执。不同轮次允许复用工具 ID。"""
+    answered = set()
+    for message in reversed(messages):
+        if isinstance(message, ToolMessage):
+            answered.add(message.tool_call_id)
+        else:
+            return [c for c in getattr(message, "tool_calls", ()) if c["id"] not in answered]
+    return []
+
+
+def next_tool_step(state):
+    return "more" if remaining_calls(state["messages"]) else "done"
+
+
 def make_tools_node(registry: Any):
     """
     构造 `tools` 节点（抽象节点的实现：由工具箱服务给出）。
@@ -63,7 +82,14 @@ def make_tools_node(registry: Any):
 
     async def run_tools(state: MessagesState):
         config = get_config()
-        calls = state["messages"][-1].tool_calls
+        calls = remaining_calls(state["messages"])
+        if not calls:
+            raise ValueError("工具节点缺少待执行的调用")
+        if len({c['id'] for c in calls}) != len(calls):
+            raise ValueError("同一批次出现重复的工具调用 ID")
+        # 每个可能改变外部状态的调用单独落检查点，已完成的调用不会随下一个中断重跑。
+        if not all(c["name"] in READ_ONLY for c in calls):
+            calls = calls[:1]
 
         approved: dict[str, bool] = {}
         for call in calls:

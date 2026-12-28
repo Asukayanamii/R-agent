@@ -84,7 +84,7 @@ class ChatService:
         if thread_id in self.active:
             raise InvalidInput('该会话仍在运行，请稍后再试')
 
-    async def _observe(self, thread_id, stream, route='auto'):
+    async def _observe(self, thread_id, stream, route='auto', *, resume=False):
         self._require_idle(thread_id)
         turn = Turn(thread_id, route)
         self.active[thread_id] = turn
@@ -94,6 +94,8 @@ class ChatService:
                     turn.guidance = await self.runs.guidance(thread_id)
                 except Exception:
                     logger.exception("读取建议失败，继续使用默认策略 thread=%s", thread_id)
+                if resume:
+                    turn.restore(await self.runs.continuation(thread_id))
             # ContextVar 只在驱动业务流时设置。SSE 的消费者可能交给另一个任务收尾。
             async with aclosing(stream):
                 while True:
@@ -207,7 +209,7 @@ class ChatService:
         await self._record(thread_id, title=title, workspace=workspace)
 
     async def resume(self, thread_id: str, value: str) -> AsyncIterator[BaseModel]:
-        async with aclosing(self._observe(thread_id, self._resume(thread_id, value))) as events:
+        async with aclosing(self._observe(thread_id, self._resume(thread_id, value), resume=True)) as events:
             async for event in events:
                 yield event
 

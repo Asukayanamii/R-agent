@@ -1,4 +1,4 @@
-"""本地规则路由和请求预算。每个请求的计数仅存在该请求的 Turn 内。"""
+"""本地规则路由和跨审批任务预算。"""
 
 import json
 import math
@@ -35,9 +35,9 @@ def choose(models, base, turn, messages):
 
 def exhausted(turn, extra=1):
     if turn.calls + extra > MAX_CALLS:
-        return f"本次请求达到 {MAX_CALLS} 次模型调用预算，已暂停。可以发消息继续。"
+        return f"本次任务达到 {MAX_CALLS} 次模型调用预算，已暂停。可以发消息继续。"
     if MAX_TOKENS and turn.tokens >= MAX_TOKENS:
-        return f"本次请求已用 {turn.tokens} tokens，达到预算，已暂停。"
+        return f"本次任务已用 {turn.tokens} tokens，达到预算，已暂停。"
     return ""
 
 
@@ -54,7 +54,7 @@ def evaluate(runs):
     """只统计同会话可观测的结果，不把模型回复成功当作任务正确。"""
     from statistics import median
 
-    completed = [r for r in runs if r["status"] in ("done", "limited", "error")]
+    completed = [r for r in runs if r["status"] in ("done", "limited", "error", "partial")]
     before = [r for r in completed if not r["guidance"]]
     after = [r for r in completed if r["guidance"]]
     tools = [s for r in before for s in r["spans"] if s["kind"] == "tool"]
