@@ -154,3 +154,76 @@ async def test_parallel_branches_and_conflicts(tmp_path, monkeypatch):
         assert (root / "file.py").read_text() == "x=2\n"
     finally:
         await center.stop()
+
+
+def test_real_queue_review_and_local_merge(tmp_path, monkeypatch):
+    import time
+
+    from fastapi.testclient import TestClient
+    from langchain_core.messages import AIMessage
+    from langchain_core.outputs import ChatGeneration, ChatResult
+
+    from app import main
+    from app.common import config
+    from app.plugins.builtin import model
+    from benchmarks.turns import LocalModel
+
+    root = tmp_path / "project"
+    git = repo(root)
+    (root / "tests").mkdir()
+    (root / "tests" / "test_file.py").write_text(
+        "from pathlib import Path\ndef test_content():\n    assert Path('file.py').read_text().strip() == 'x=2'\n"
+    )
+    (root / ".gitignore").write_text("__pycache__/\n.pytest_cache/\n")
+    git("add", ".")
+    git("-c", "core.hooksPath=/dev/null", "commit", "-m", "add check")
+    monkeypatch.setattr(config, "SQLITE_PATH", str(tmp_path / "state.db"))
+    monkeypatch.setattr(config, "STUB_ENABLED", False)
+    monkeypatch.setattr(config, "PLUGINS_ENABLED", False)
+    monkeypatch.setattr(main, "_configure_logging", lambda: None)
+    monkeypatch.setattr(model, "build_model", lambda *a, **kw: LocalModel())
+    monkeypatch.setenv("AGENT_GITHUB", "0")
+
+    async def reply(self, messages, **kwargs):
+        last = messages[-1]
+        if last.content.startswith("独立审查"):
+            answer = AIMessage(content="PASS\ntests are adequate")
+        elif last.type == "human":
+            answer = AIMessage(
+                content="",
+                tool_calls=[
+                    dict(name="write", args={"path": "file.py", "content": "x=2\n"}, id="write1")
+                ],
+            )
+        else:
+            answer = AIMessage(content="done")
+        return ChatResult(generations=[ChatGeneration(message=answer)])
+
+    monkeypatch.setattr(LocalModel, "_agenerate", reply)
+    with TestClient(main.app) as client:
+        path = "/chat/tasks/flows/"
+        info = {"workspace": str(root)}
+
+        def state():
+            for _ in range(150):
+                row = client.get("/chat/tasks", params=info).json()["data"]["flows"][0]
+                if row["status"] not in {"queued", "running"}:
+                    return row
+                time.sleep(0.04)
+            raise AssertionError(row)
+
+        start = client.post(
+            path + "team", json={**info, "goals": ["write file.py"], "confirm": True}
+        )
+        assert start.status_code == 200, start.text
+        row = state()
+        assert row["status"] == "done", row
+        key = row["id"]
+        prefix = path + key + "/"
+        assert client.post(prefix + "verify", json={"confirm": True}).status_code == 200
+        row = state()
+        assert row.get("verdict") == "PASS", row
+        result = client.post(prefix + "integrate", json={"confirm": True})
+        assert result.status_code == 200, result.text
+        assert result.json()["data"]["phase"] == "merged"
+        assert (root / "file.py").read_text() == "x=2\n"

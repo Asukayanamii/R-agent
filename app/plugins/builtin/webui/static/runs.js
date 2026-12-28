@@ -163,7 +163,7 @@
     if (view) {
       const e = view.estimated;
       detail.append(meta(`最近请求 · 工具 ${view.selected}/${view.available} · 实报输入 ${view.reported_input ?? "—"}`),
-        meta(`估算 tokens · 系统 ${e.system} · 工具定义 ${e.tools} · 消息 ${e.messages} · 工具结果 ${e.results} · 摘要 ${e.summary}`));
+        meta(`${view.encoding || "估算"} tokens · 系统 ${e.system} · 工具定义 ${e.tools} · 消息 ${e.messages} · 工具结果 ${e.results} · 摘要 ${e.summary}`));
     }
     if (run.task_calls != null) detail.append(meta("任务累计 " + run.task_calls + " 次模型调用 · " + run.task_tokens + " tokens"));
     if (run.checkpoints != null) detail.append(meta("检查点 " + run.checkpoints + " 个　" +

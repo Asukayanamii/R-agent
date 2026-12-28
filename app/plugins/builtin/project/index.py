@@ -4,14 +4,16 @@ import ast
 import json
 import re
 import sqlite3
-from threading import Lock
 from contextlib import closing
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 
+from app.agent.sandbox import scan_policy
 from app.agent.tools.common import rel, walk_files
 from app.agent.turn import current_turn
+from app.common.directory_signal import DirectorySignal
 
 EXTENSIONS = {
     ".py",
@@ -155,13 +157,35 @@ def indexed(root, candidates, symbol, db_path, stats):
                 yield path, Entry(**json.loads(data))
 
 
+@lru_cache(maxsize=6)
+def _paths(root):
+    return DirectorySignal(root), []
+
+
+def source_paths(root):
+    """仅复用源文件路径。每次都按当前沙箱复核父目录、链接和文件。"""
+    signal, paths = _paths(root)
+    if signal.changed() or not paths:
+        paths[:] = [p for p in walk_files(root) if p.suffix in EXTENSIONS]
+        return paths
+    can_scan = scan_policy(root)
+    checked = {root: True}
+
+    def allowed(folder):
+        if folder not in checked:
+            checked[folder] = allowed(folder.parent) and can_scan(folder)
+        return checked[folder]
+
+    return (p for p in paths if allowed(p.parent) and can_scan(p))
+
+
 _locks = [Lock() for _ in range(32)]
 
 
 def explore(root, symbol="", limit=25, db_path=None):
     # 避免同一工作区并发预热时重复解析、交错写入失效条目。
     with _locks[hash(root) % len(_locks)]:
-        return _query(root,symbol,limit,db_path)
+        return _query(root, symbol, limit, db_path)
 
 
 def _query(root, symbol="", limit=25, db_path=None):
@@ -169,7 +193,7 @@ def _query(root, symbol="", limit=25, db_path=None):
     entries, snippets, usages, dependencies = [], [], [], []
     stats = {"skipped": 0}
     callers, callees, affected = [], [], set()
-    candidates = [root] if root.is_file() else walk_files(root)
+    candidates = [root] if root.is_file() else source_paths(root)
     if db_path is None:
         db_path = getattr(current_turn.get(), "index_path", "")
     for path, item in indexed(root, candidates, symbol, db_path, stats):

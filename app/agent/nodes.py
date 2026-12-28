@@ -26,6 +26,7 @@ from app.agent.turn import current_turn, wait_if_paused
 from app.agent import prompt_view
 from app.agent.policy import choose, exhausted, repeated, account, guard, model_id, window
 import os
+import asyncio
 
 logger = logging.getLogger(__name__)
 
@@ -192,7 +193,10 @@ def make_model_node(
                 messages = prompt_view.slim(turn, messages)
             if len(tools) < len(turn.inventory):
                 prompt += "\n如缺少能力，请先用 discover_tools 搜索工具。"
-            size = prompt_view.measure(turn, tools, prompt, summary, messages)
+            if os.getenv("AGENT_TOKEN_ENCODING") or len(messages)>200:
+                size = await asyncio.to_thread(prompt_view.measure,turn,tools,prompt,summary,messages)
+            else:
+                size = prompt_view.measure(turn, tools, prompt, summary, messages)
             selected = choose(routes, model, turn, messages, size)
             turn.model_name = model_id(selected)
             turn.context_usage[-1].update(model=turn.model_name, window=window(selected), route=turn.routing)
