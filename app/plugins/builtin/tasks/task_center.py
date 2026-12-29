@@ -93,6 +93,8 @@ class TaskCenter:
             return
         self.closed = True
         self.notify()
+        if driver := self.services("flow_driver"):
+            await driver.close()
         self.worker.cancel()
         await asyncio.gather(self.worker, return_exceptions=True)
         tasks = list(self.running.values())
@@ -110,6 +112,9 @@ class TaskCenter:
         if view in ("", "flows"):
             result["flows"] = await self.dev.list(root)
             result["planning"] = bool(self.services("team_planner"))
+            if driver := self.services("flow_driver"):
+                for flow in result["flows"]:
+                    flow["automation"] = driver.state(flow["id"])
         if view in ("", "notes"):
             result["notes"] = await self.rows(
                 "SELECT * FROM project_notes WHERE root=? ORDER BY rowid DESC", root

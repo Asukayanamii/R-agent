@@ -116,6 +116,8 @@ async def bash(command: str, timeout_sec: int = DEFAULT_TIMEOUT) -> str:
     shell = shell_command()
     workdir = current_workspace.get()
 
+    from app.agent.tools.common import execution_env
+
     if not workdir.is_dir():
         fail(f"工作区不存在或不是目录：{workdir.as_posix()}")
 
@@ -128,7 +130,7 @@ async def bash(command: str, timeout_sec: int = DEFAULT_TIMEOUT) -> str:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
             env={
-                **os.environ,
+                **execution_env(),
                 "PYTHONIOENCODING": "utf-8",
                 "TERM": "dumb",
                 "GIT_PAGER": "cat",

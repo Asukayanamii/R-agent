@@ -275,3 +275,62 @@ async def test_team_dependencies_and_query_count(tmp_path, monkeypatch):
         assert len([q for q in queries if "SELECT" in q]) == 1
     finally:
         await center.stop()
+
+
+async def test_scoped_automation(tmp_path, monkeypatch):
+    from app.agent.tools.common import execution_env
+    from app.plugins.builtin.tasks.task_center import root_of
+
+    module = pytest.importorskip("app.plugins.presets.automation")
+    assert execution_env({"LLM_API_KEY": "example", "DEEPSEEK_API_KEY": "val", "TERM": "dumb"}) == {
+        "TERM": "dumb"
+    }
+    driver = module.Driver()
+    root = tmp_path / "auto"
+    repo(root)
+    center = TaskCenter(
+        SimpleNamespace(
+            runs=SimpleNamespace(path=":memory:"),
+            services=lambda name: driver if name == "flow_driver" else None,
+        )
+    )
+    await center.start()
+    center.worker.cancel()
+    await asyncio.gather(center.worker, return_exceptions=True)
+    seen = []
+
+    async def verify(path):
+        seen.append(path)
+        if len(seen) == 1:
+            raise RuntimeError("synthetic failure")
+        return [dict(command=["pytest"])]
+
+    monkeypatch.setattr(dev, "verify", verify)
+    try:
+        flow = await center.dev.create(root_of(root), "sample", local=True)
+        key = flow["id"]
+        permission = {k: flow[k] for k in ("root", "base", "branch", "repo", "start", "job")}
+        permission.update(mode="review", confirm=True)
+        with pytest.raises(InvalidInput):
+            await driver.configure(center, key, dict(permission, base="new"))
+        with pytest.raises(InvalidInput):
+            await driver.configure(center, key, dict(permission, mode="merge"))
+        (Path(flow["path"]) / "file.py").write_text("x=2\n")
+        await driver.configure(center, key, permission)
+        await center.db.execute("UPDATE jobs SET status='pending'")
+        await asyncio.sleep(0.15)
+        assert not seen
+        async with asyncio.timeout(20):
+            while driver.state(key)["running"]:
+                await center.db.execute("UPDATE reviews SET verdict='PASS' WHERE verdict=''")
+                await center.db.execute("UPDATE jobs SET status='done' WHERE status!='done'")
+                await asyncio.sleep(0.05)
+        done = await module.load(center, key)
+        assert (
+            len(seen) == 2 and done["phase"] == "review" and "已通过" in driver.state(key)["detail"]
+        )
+        assert (root / "file.py").read_text() == "x=1\n"
+        with pytest.raises(InvalidInput, match="超过"):
+            await module.scope(done, module.Permission(**permission, lines=1))
+    finally:
+        await center.stop()
