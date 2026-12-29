@@ -236,6 +236,7 @@ pytest -q
 | 预置插件 | 启用时的附加功能 |
 | --- | --- |
 | `context_manager` | Agent 自主管理片段，仅改变模型输入视图 |
+| `memory_vectors` | 当前会话候选的本地字符 TF-IDF 余弦检索，可独立停用，使用 `python -m benchmarks.memory --vectors` 评测 |
 | `memory_search` | 会话内双向引用与本地词项关联检索 |
 | `team_planner` | 工作树目标依赖、接口约定与建议路径重叠提示 |
 | `failover` | 显式配置的无输出故障切换 |

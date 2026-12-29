@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import math
 import re
 from collections import Counter
@@ -36,7 +37,17 @@ def terms(text):
     return result
 
 
-def rank(rows, query, links):
+def rank(rows, query, links, vectors=None):
+    scores = {}
+    if vectors and query:
+        try:
+            scores = {
+                k: v
+                for k, v in vectors.similarities(tuple(rows), query).items()
+                if isinstance(v, (int, float)) and 0 < v <= 1
+            }
+        except Exception:
+            logging.getLogger(__name__).warning("向量服务不可用，使用词项召回")
     docs = [(ref, terms(raw + " " + summary), summary or raw) for ref, raw, summary in rows]
     freq = Counter(t for _, words, _ in docs for t in words)
     seed = terms(query)
@@ -49,17 +60,20 @@ def rank(rows, query, links):
     for ref, words, excerpt in docs:
         match = words & seed
         bridge = words & related
-        if not match and not bridge and ref not in links:
+        cosine = scores.get(ref, 0)
+        if not match and not bridge and ref not in links and not cosine:
             continue
         score = (6 if ref in links else 0) + sum(
             2 + math.log((len(docs) + 1) / freq[t]) for t in match
         )
+        score += 3 * cosine
         score += min(1.5, sum(1 / freq[t] for t in bridge))
         hits.append(
             dict(
                 ref=ref,
                 score=round(score, 3),
                 linked=ref in links,
+                cosine=round(cosine, 4),
                 evidence=sorted(match or bridge)[:5],
                 preview=excerpt[:180],
             )
@@ -87,7 +101,8 @@ async def memory_search(
         return json.dumps(links)
     if action != "search":
         return "未知操作"
-    hits = await asyncio.to_thread(rank, await db.candidates(thread), query[:256], links)
+    vectors = getattr(db, "services", lambda name: None)("memory_vectors")
+    hits = await asyncio.to_thread(rank, await db.candidates(thread), query[:256], links, vectors)
     return json.dumps(hits, ensure_ascii=False)
 
 
