@@ -2616,7 +2616,21 @@ function pluginRow(row) {
 
   const acts = el("div", "pacts");
   // 内置插件没有 file，也不在管理范围：不给动作，免得点了必然失败
-  if (row.preset && !row.locked) {
+  if (row.catalog) {
+    const install = row.state !== "ACTIVE";
+    const label = install ? "安装" : "卸载";
+    const button = el("button", "", label);
+    button.disabled = pluginBusy;
+    button.onclick = async () => {
+      const ok = await confirmDialog({
+        title: label + "本地查询包",
+        bodyHtml: escapeHtml(row.reason) + "<br>工具对全部工作区可用。查询结果可能进入模型请求，请确认来源可信。",
+        okText: label
+      });
+      if (ok) pluginAction("/plugins/catalog", {name:row.catalog, revision:row.revision, install, confirm:true, workspace:pluginWs});
+    };
+    acts.appendChild(button);
+  } else if (row.preset && !row.locked) {
     const active = row.state === "ACTIVE";
     for (const [label, action] of [[active ? "停用" : "启用", active ? "disable" : "enable"], ["重载", "reload"]]) {
       const button = el("button", "", label);
