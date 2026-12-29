@@ -82,6 +82,21 @@ def task_routes(get_service):
             )
         )
 
+    @router.post("/flows/plan")
+    async def plan(data: Goal):
+        center = get_service().center
+        planner = center.services("team_planner")
+        if not hasattr(planner, "suggest"):
+            raise InvalidInput("未启用协作规划")
+        return Result.success(
+            data=await planner.suggest(
+                center.services("model"),
+                center.services("budget"),
+                root_of(data.workspace),
+                data.goal,
+            )
+        )
+
     @router.post("/flows/team")
     async def team(data: Team):
         root = root_of(data.workspace)

@@ -1,8 +1,15 @@
 """按先后依赖延迟创建工作树，预报并行路径冲突。"""
 
+import asyncio
 import json
 from pathlib import PurePosixPath
+from uuid import uuid4
 
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.agent.compaction.policy import rough_tokens
+from app.agent.policy import BudgetDenied, guard, metered
+from app.agent.turn import Turn
 from app.common.exceptions import InvalidInput
 from app.plugins.builtin.tasks.development import command
 
@@ -21,6 +28,8 @@ def prepare(count, depends, scopes):
     for group in paths:
         if len(group) > 20 or any(not p.strip() or len(p) > 240 for p in group):
             raise InvalidInput("每个目标最多填写 20 个路径，每个不超过 240 字符")
+        if any(any(c in p for c in ",|\n\r") for p in group):
+            raise InvalidInput("路径不能含分隔符")
         row = [PurePosixPath(p.strip().replace("\\", "/").casefold()) for p in group]
         if any(".." in p.parts or p.is_absolute() or ":" in str(p) for p in row):
             raise InvalidInput("请使用工作区内的相对路径")
@@ -36,7 +45,59 @@ def prepare(count, depends, scopes):
     return parents, paths, overlaps
 
 
+class Assignment(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    role: str = Field(min_length=1, max_length=40)
+    goal: str = Field(min_length=1, max_length=400)
+    depends: list[int] = Field(max_length=3)
+    paths: list[str] = Field(max_length=8)
+
+
+class Plan(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    tasks: list[Assignment] = Field(min_length=1, max_length=4)
+    contract: str = Field(min_length=1, max_length=1200)
+
+    def preview(self):
+        goals = [f"[{t.role}] {t.goal}" for t in self.tasks]
+        if len(set(goals)) != len(goals) or any("\n" in x or "\r" in x for x in goals):
+            raise InvalidInput("目标重复或含换行")
+        deps, paths, conflicts = prepare(
+            len(goals), [t.depends for t in self.tasks], [t.paths for t in self.tasks]
+        )
+        for i, overlap in enumerate(conflicts):
+            deps[i] = sorted(set(deps[i]) | {n for n in overlap if n <= i})
+        return dict(goals=goals, depends=deps, scopes=paths, contract=self.contract)
+
+
 class Planner:
+    async def suggest(self, model, budget, root, goal):
+        request = [
+            (
+                "system",
+                '你只制定本地代码协作计划，不执行。只输出 JSON 对象，示例 {"tasks":[{"role":"实现","goal":"单行目标","depends":[],"paths":["src"]},{"role":"测试","goal":"单行目标","depends":[1],"paths":["tests"]}],"contract":"共享接口及验收条件"}。1 至 4 个目标，依赖编号从 1 开始且只能引用前项。路径用相对路径，不含逗号和竖线。',
+            ),
+            ("human", goal),
+        ]
+        turn = Turn(uuid4().hex, workspace=root)
+        turn.budget = budget
+        size = rough_tokens(str(request))
+        reason = guard(turn, model, size)
+        if reason:
+            raise InvalidInput(reason)
+        try:
+            async with asyncio.timeout(75):
+                answer = await metered(
+                    turn, model, size, "planning", lambda: model.ainvoke(request)
+                )
+            if answer.response_metadata.get("finish_reason") != "stop":
+                raise InvalidInput("规划未正常完成")
+            return Plan.model_validate_json(answer.content).preview()
+        except BudgetDenied as exc:
+            raise InvalidInput(str(exc)) from exc
+        except (ValueError, TimeoutError) as exc:
+            raise InvalidInput("模型未生成有效计划，请检查目标或手动拆分") from exc
+
     async def create(self, dev, root, goals, depends, scopes, contract):
         parents, paths, overlaps = prepare(len(goals), depends, scopes)
         result = []

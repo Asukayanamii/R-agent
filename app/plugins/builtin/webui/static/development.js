@@ -22,7 +22,16 @@
       plan.hidden=true;
       const contract=area("共享接口与验收约定",1200);
       const mapping=area("每行对应一个目标，格式为 依赖序号 | 建议路径。多项用逗号分隔，留空表示无。例 1,2 | app/api,tests",1200);
-      plan.append(el("summary","","本地协作依赖与路径"),contract,mapping);
+      const suggest=button("生成分工草案",async()=>{
+        const original=goal.value, root=workspace();
+        if(!original.trim() || !confirm("向主模型发送上方目标，生成可编辑计划？将产生一次请求，不会直接启动任务。"))return;
+        const draft=await api("/flows/plan",{workspace:root,goal:original,confirm:true});
+        if(!goal.isConnected || root!==workspace() || original!==goal.value)return;
+        goal.value=draft.goals.join("\n");
+        contract.value=draft.contract;
+        mapping.value=draft.depends.map((deps,i)=>deps.join(",")+" | "+draft.scopes[i].join(",")).join("\n");
+      });
+      plan.append(el("summary","","本地协作依赖与路径"),suggest,contract,mapping);
       const team=button("本地并行开发",async()=>{
         const goals=goal.value.split("\n").map(g=>g.trim()).filter(Boolean);
         if(!goals.length || goals.length>4)throw Error("请每行填写一个目标，最多四项");
