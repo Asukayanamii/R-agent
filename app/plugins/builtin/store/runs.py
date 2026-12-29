@@ -2,9 +2,11 @@
 
 import asyncio
 import json
+import logging
 
 import aiosqlite
 
+from app.agent.messages import build_history
 from app.agent.tools.common import redact_secrets
 from app.agent.tools.diff import build_diff
 from app.common.exceptions import InvalidInput
@@ -133,6 +135,21 @@ class Runs(Snapshots, Journal):
             except BaseException:
                 await self.db.rollback()
                 raise
+
+        if (
+            turn.final
+            and turn.after
+            and self.path
+            and str(self.path) != ":memory:"
+            and not turn.final.next
+            and not turn.final.interrupts
+            and not turn.pending
+        ):
+            try:
+                view = await asyncio.to_thread(build_history, turn.final.values)
+                await self.cache_history(turn.thread_id, turn.after, view)
+            except Exception:
+                logging.getLogger(__name__).exception("历史预热失败，读取时将重建")
 
     async def list(self, thread_id):
         async with self.lock:
