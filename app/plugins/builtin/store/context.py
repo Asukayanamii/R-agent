@@ -1,6 +1,7 @@
 """原始消息只追加，引用和可重建的历史投影单独存储。"""
 
 import asyncio
+import hashlib
 import json
 from uuid import uuid4
 
@@ -51,11 +52,36 @@ def brief_row(m):
     )
 
 
-def _serialize(thread, view):
-    return [
-        (thread, i, m.model_dump_json(), brief_row(m).model_dump_json())
-        for i, m in enumerate(view.messages)
-    ]
+def _digest(m):
+    # 普通文本无需先构建完整 JSON。工具参数、回执和差异都影响投影。
+    if m.tool_calls:
+        return hashlib.sha256(m.model_dump_json().encode()).digest()
+    h = hashlib.sha256(json.dumps([m.role, m.id, m.truncated]).encode())
+    h.update(m.content.encode())
+    return h.digest()
+
+
+def _changes(messages, existing):
+    changed = []
+    for i, m in enumerate(messages):
+        digest = _digest(m)
+        if existing.get(i) != digest:
+            changed.append((i, digest))
+    return changed
+
+
+def _serialize(thread, messages, changes):
+    # executemany 在数据库工作线程逐行消费，不在事件循环堆积整份 JSON。
+    for i, digest in changes:
+        m = messages[i]
+        brief = brief_row(m)
+        yield (
+            thread,
+            i,
+            m.model_dump_json(),
+            None if brief is m else brief.model_dump_json(),
+            digest,
+        )
 
 
 class Journal:
@@ -63,6 +89,10 @@ class Journal:
 
     async def setup_journal(self):
         await self.db.executescript(SCHEMA)
+        columns = await self.db.execute_fetchall("PRAGMA table_info(history_rows)")
+        if "digest" not in {row[1] for row in columns}:
+            await self.db.execute("ALTER TABLE history_rows ADD COLUMN digest BLOB")
+        self.projection_lock = asyncio.Lock()
         try:
             await self.db.executescript("""
               CREATE VIRTUAL TABLE IF NOT EXISTS shard_fts USING fts5(
@@ -167,19 +197,36 @@ class Journal:
         return rows[0][0] if rows and isinstance(rows[0][0], str) else None
 
     async def cache_history(self, thread, version, view):
-        rows = await asyncio.to_thread(_serialize, thread, view)
+        async with self.projection_lock:
+            return await self._write_history(thread, version, view)
+
+    async def _write_history(self, thread, version, view):
+        async with self.reader() as db:
+            existing = dict(
+                await db.execute_fetchall(
+                    "SELECT pos,digest FROM history_rows WHERE thread=?", (thread,)
+                )
+            )
+        changes = await asyncio.to_thread(_changes, view.messages, existing)
+        size = len(view.messages)
         meta = view.compaction.model_dump_json() if view.compaction else None
         async with self.lock:
             if await self.latest_checkpoint(thread) != version:
                 return
             try:
-                await self.db.execute("DELETE FROM history_rows WHERE thread=?", (thread,))
-                await self.db.executemany("INSERT INTO history_rows VALUES(?,?,?,?)", rows)
+                await self.db.execute(
+                    "DELETE FROM history_rows WHERE thread=? AND pos>=?", (thread, size)
+                )
+                await self.db.executemany(
+                    "INSERT OR REPLACE INTO history_rows(thread,pos,full,brief,digest) VALUES(?,?,?,?,?)",
+                    _serialize(thread, view.messages, changes),
+                )
                 await self.db.execute(
                     "INSERT OR REPLACE INTO history_heads VALUES(?,?,?,?)",
-                    (thread, version, len(rows), meta),
+                    (thread, version, size, meta),
                 )
                 await self.db.commit()
+                return len(changes)
             except BaseException:
                 await self.db.rollback()
                 raise
@@ -195,15 +242,27 @@ class Journal:
             size, meta = data[0]
             end = min(size, before) if before is not None else size
             start = max(0, end - limit)
-            col = "brief" if brief else "full"
+            col = "coalesce(brief,full)" if brief else "full"
             rows = await self.db.execute_fetchall(
                 f"SELECT {col} FROM history_rows WHERE thread=? AND pos>=? AND pos<? ORDER BY pos",
                 (thread, start, end),
             )
-        return HistoryResponse(
-            thread_id=thread,
-            start=start,
-            next_before=start or None,
-            messages=[json.loads(row[0]) for row in rows],
-            compaction=json.loads(meta) if meta else None,
-        )
+        try:
+            if len(rows) != end - start:
+                raise ValueError("incomplete page")
+            return HistoryResponse(
+                thread_id=thread,
+                start=start,
+                next_before=start or None,
+                messages=[json.loads(row[0]) for row in rows],
+                compaction=json.loads(meta) if meta else None,
+            )
+        except (ValueError, TypeError):
+            async with self.projection_lock, self.lock:
+                cursor = await self.db.execute(
+                    "DELETE FROM history_heads WHERE thread=? AND version=?", (thread, version)
+                )
+                if cursor.rowcount:
+                    await self.db.execute("DELETE FROM history_rows WHERE thread=?", (thread,))
+                await self.db.commit()
+            return None
