@@ -80,6 +80,7 @@ async def apply(ctx: Any, config: Any = None) -> None:
     ctx.cleanup(audit_dao.close, 'store.audit')
 
     runs = Runs(path)
+    runs.services = ctx.get
     await runs.open()
     ctx.cleanup(runs.db.close, 'store.runs')
     ctx.provide('runs', runs)
