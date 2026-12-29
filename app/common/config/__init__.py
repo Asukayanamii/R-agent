@@ -14,7 +14,7 @@ import os
 import sys
 from pathlib import Path
 
-from dotenv import dotenv_values, load_dotenv
+from dotenv import load_dotenv
 
 FROZEN = bool(getattr(sys, "frozen", False))
 """是不是打包后的可执行文件（PyInstaller 会设 ``sys.frozen``）。"""
@@ -66,15 +66,6 @@ def _load_env() -> None:
     load_dotenv(APP_ENV, override=False)
     load_dotenv(USER_ENV, override=True)
     os.environ.update(preset)
-    # 仅源码开发。整组选择，避免把开发密钥发往用户级配置中的其他网关。
-    names = ("API_KEY", "BASE_URL", "MODEL")
-    if not FROZEN and not any("LLM_" + name in preset for name in names):
-        local = dotenv_values(APP_ENV, interpolate=False)
-        profile = {f"LLM_{name}": local.get("R_AGENT_DEV_" + name) for name in names}
-        if all(profile.values()) and profile["LLM_BASE_URL"].rstrip("/") in (
-            "https://api.deepseek.com", "https://api.deepseek.com/v1"
-        ):
-            os.environ.update(profile)
     if "R_AGENT_DEV_API_KEY" not in preset:
         os.environ.pop("R_AGENT_DEV_API_KEY", None)
 
@@ -131,6 +122,7 @@ USER_ENV_TEMPLATE = """\
 """
 
 
+ENVIRONMENT_KEYS = frozenset(os.environ)
 _ensure_user_env()
 _load_env()
 

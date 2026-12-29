@@ -32,7 +32,10 @@ def test_run_api_end_to_end(tmp_path, monkeypatch, disabled):
     monkeypatch.setattr(LocalModel, "_agenerate", write)
     with TestClient(main.app) as client:
         from app.container import get_context
-        assert bool(get_context().get("context_projector")) == (not disabled)
+        from importlib.util import find_spec
+
+        present = find_spec("app.plugins.presets") and find_spec("app.plugins.presets.context_manager")
+        assert bool(get_context().get("context_projector")) == bool(present and not disabled)
         thread = {"thread_id": "demo"}
         assert (
             client.put("/chat/workspace", json={**thread, "path": str(tmp_path)}).json()["code"]

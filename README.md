@@ -2,7 +2,7 @@
 
 基于 **LangGraph**（执行图）与内联 **Cordis**（装配图）架构的可扩展 Agent 后端与桌面 / Web 调试平台。FastAPI 提供 SSE 流式接口，事件协议与图结构解耦，支持工作区级插件热插拔、Agent 自改图与批量原子化工具调用。
 
-> **设计定位**：由上游 [my_agent](https://github.com/Asukayanamii/my_agent) 演进而来，现已将插件内核（`app/kernel/`）、图装配与版本管理（`app/harness/`）及 **16 个内置插件**完整落地——一切核心能力（骨架、协议、工具箱、模型、重试、存储、沙箱、压缩、审批、前端等）均以同级插件形态装配。
+> **设计定位**：由上游 [my_agent](https://github.com/Asukayanamii/my_agent) 演进而来，现已将插件内核（`app/kernel/`）、图装配与版本管理（`app/harness/`）及 **内置插件**完整落地——一切核心能力（骨架、协议、工具箱、模型、重试、存储、沙箱、压缩、审批、前端等）均以同级插件形态装配。
 
 ---
 
@@ -72,7 +72,7 @@ START → stamp → [entry] → compact → [pre_model] → agent → [post_mode
 
 > 默认导出的结构图见 [docs/graph.mmd](docs/graph.mmd)（由 `python -m app.harness` 生成），深度内核机制与契约设计见 [docs/插件内核设计.md](docs/插件内核设计.md)。
 
-### 16 个内置插件（`app/plugins/builtin/`）
+### 内置插件（`app/plugins/builtin/`）
 
 | 类别 | 插件 | 职责 |
 | --- | --- | --- |
@@ -82,6 +82,7 @@ START → stamp → [entry] → compact → [pre_model] → agent → [post_mode
 | | `model` | 提供 `model` 与带 `max_tokens` 上限的 `summary_model` 适配器 |
 | | `retry` | 模型调用错误分类、指数退避重试与吐字探针 |
 | | `store` | SQLite 检查点（`AsyncSqliteSaver`）、会话索引、工作区归属、运行记录与图版本审计表 |
+| | `tasks` | 本地任务队列、开发流程、审查、费用台账和变更通知 |
 | **可选（可停用/卸载）** | `atomic_tools` | 批量工具 `read_many`、`edit_many`、`apply_patch`（最多 40 条/批，减少模型往返） |
 | | `project` | 工作区 Git 摘要、符号索引、校验流程和并行只读审查 |
 | | `graph_tools` | 自改图工具：`inspect_graph`、`add_fragment`、`install_plugin`（含写前预检） |
@@ -141,7 +142,7 @@ START → stamp → [entry] → compact → [pre_model] → agent → [post_mode
 | `SKILLS_DIR` | `~/.r-agent/skills` | 全局技能库目录 |
 | `AGENTS_MD_ENABLED` | `1` | `0` 关闭 `AGENTS.md` / `CLAUDE.md` 注入 |
 | `AGENTS_ANCESTORS` | `1` | `0` 只读全局与工作区根，不向上遍历祖先目录 |
-| `PLUGINS_ENABLED` | `1` | `0` 仅装配内置插件，不扫描两级插件库 |
+| `PLUGINS_ENABLED` | `1` | `0` 不扫描两级外部插件库。随包预置插件另由 `R_AGENT_DISABLE_PRESETS` 控制 |
 | `PLUGINS_DIR` | `~/.r-agent/plugins` | 全局插件库目录 |
 | `PLUGINS_WORKSPACE` | `0` | `1` 开启按工作区隔离的插件库（需 `plugins.json` 授权） |
 | `PLUGIN_WATCH` | `1` | `1` 开启内容指纹热重载轮询；`0` 仅启动时扫描一次 |
@@ -170,7 +171,7 @@ app/
   kernel/     L0 通用插件内核   内联 Cordis 内核（零 app.* 依赖，可整体迁出）
   harness/    L1 图装配层       片段契约、合成器、版本账本、合成报告、动态资产表、事件词汇表
   agent/      L2 执行运行时     节点、LangGraphRunner、工具集、沙箱、压缩、技能与约定发现
-  plugins/    L3 插件层         builtin/ 下 16 个内置插件 + discover 两级插件发现器
+  plugins/    L3 插件层         builtin/ 内置插件、presets/ 预置插件和两级插件发现器
   web/        L4 Web 宿主       api（表现）→ service（业务）→ handler（非流式异常出口）
   common/     L0 共享叶子       config / exceptions / models（零 app.* 内部依赖）
   main.py / desktop.py / container.py   应用入口与装配根
@@ -231,3 +232,21 @@ pytest -q
 
 会话存储、运行记录和历史索引由 `builtin/store` 提供。可选功能放在 `app/plugins/presets/`，在 `app/plugins/preset_loader.py` 登记，使用与其他插件相同的注册和卸载机制。可删除单个预置模块，或在启动前用 `R_AGENT_DISABLE_PRESETS=context_manager` 停用，多个名字用逗号分开，`*` 全部停用。自行替换时先禁用旧实现，再由插件提供同一服务。
 `preset/context_manager` 注册 `context_manage` 工具和异步 `context_projector(turn, messages, cut) -> (messages, hint)` 服务。停用后继续使用原生自动压缩与历史记录。
+
+| 预置插件 | 启用时的附加功能 |
+| --- | --- |
+| `context_manager` | Agent 自主管理片段，仅改变模型输入视图 |
+| `team_planner` | 工作树目标依赖、接口约定与建议路径重叠提示 |
+| `failover` | 显式配置的无输出故障切换 |
+| `automation` | 逐流程授权的自动验证、修复与发布 |
+| `knowledge` | 工作区知识检索与来源定位 |
+| `syntax` | 可选的 JS/TS 语法树解析，依赖见 `requirements-syntax.txt` |
+| `experiments` | 运行结果统计和合成策略对照 |
+
+详见[运行记录与工作区工具](docs/运行记录与工作区工具.md)。预置插件调整后重启生效。
+
+### 源码开发与真实模型回归
+
+`builtin/model` 另支持源码专用连接。在 Git 忽略的项目 `.env` 中同时配置 `R_AGENT_DEV_BASE_URL`、`R_AGENT_DEV_MODEL` 和 `R_AGENT_DEV_API_KEY`。仅接受 `https://api.deepseek.com` 或其 `/v1` 路径。启动进程已有任一 `LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL` 时沿用正常配置优先级。未设置时，完整开发连接优先于常规文件配置。打包版忽略这一开发连接。
+
+常规测试使用临时数据与本地模型。需要真实接口时单独运行 `python -m benchmarks.deepseek`，需安装 `context_manager` 模块和完整开发连接。该命令最多发出三次计费请求，仅使用合成消息与内存数据库，验证压缩后调用工具回读原文及结构化缺陷审查，独立于应用内预算。不要把凭据写入命令、测试样本、文档或提交。
