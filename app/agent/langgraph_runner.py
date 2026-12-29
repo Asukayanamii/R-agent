@@ -10,6 +10,7 @@ Agent 执行器（LangGraph 实现）。
 上层路由与前端不感知 LangGraph 的存在。
 """
 
+import asyncio
 import logging
 from collections import OrderedDict
 from collections.abc import AsyncIterator
@@ -101,6 +102,26 @@ class LangGraphRunner:
         snapshot = await version.graph.aget_state(self._config(thread_id, workspace))
         self._remember(thread_id, version, snapshot)
         return snapshot
+
+    async def history_page(self, thread_id, workspace, limit, before, brief):
+        store = self.runtime.ctx.get("runs")
+        if not hasattr(store, "history_page"):
+            return None
+        version = await store.latest_checkpoint(thread_id)
+        if not version:
+            return None
+        page = await store.history_page(thread_id, version, limit, before, brief)
+        if page is not None:
+            return page
+        async with self.runtime.lease(thread_id, scope=workspace) as graph:
+            snapshot = await self._snapshot(thread_id, workspace, graph)
+        # 中断和待执行节点可以在相同检查点下发生变化。
+        if (snapshot.next or snapshot.interrupts or
+                (snapshot.config or {}).get("configurable", {}).get("checkpoint_id") != version):
+            return None
+        view = await asyncio.to_thread(build_history, snapshot.values)
+        await store.cache_history(thread_id, version, view)
+        return await store.history_page(thread_id, version, limit, before, brief)
 
     async def history_and_pending(self, thread_id, workspace):
         async with self.runtime.lease(thread_id, scope=workspace) as version:

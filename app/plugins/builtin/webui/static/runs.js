@@ -136,10 +136,63 @@
         })));
     }
   }
+  function memories() {
+    const stamp = ++generation;
+    const input = el("input");
+    input.type = "search";
+    input.placeholder = "搜索原文、工具或文件路径";
+    input.setAttribute("aria-label", input.placeholder);
+    const results = el("div");
+    let serial = 0;
+    async function list(offset = 0) {
+      const version = ++serial;
+      const rows = await request("/shards?" + new URLSearchParams({
+        thread_id:session, query:input.value, offset
+      }));
+      if (stamp !== generation || version !== serial) return;
+      results.replaceChildren();
+      for (const item of rows) {
+        const output = el("pre");
+        output.hidden = true;
+        const link = button("查看原文", async () => {
+          if (!output.hidden) {
+            output.hidden = true;
+            link.textContent = "查看原文";
+            return;
+          }
+          const params = new URLSearchParams({thread_id:session, ref:item.ref});
+          let pos = 0;
+          const more = button("继续读取", async () => {
+            params.set("offset", pos);
+            const part = await request("/shards?" + params);
+            const chars = Array.from(part).slice(0,6000);
+            output.append(document.createTextNode(chars.join("")));
+            pos += chars.length;
+            if (pos >= item.chars || !chars.length) more.remove();
+            else output.append(more);
+          });
+          link.textContent = "收起";
+          output.hidden = false;
+          output.replaceChildren(more);
+          more.click();
+        });
+        results.append(row(item.kind + " · " + item.mode, link),
+          meta(item.ref + " · " + (item.summary || item.preview)), output);
+      }
+      if (!rows.length) results.append(meta("没有找到片段"));
+      if (offset) results.append(button("上一页", () => list(offset-16)));
+      if (rows.length === 16) results.append(button("下一页", () => list(offset+16)));
+    }
+    const search = button("搜索", () => list());
+    input.onkeydown = e => { if (e.key === "Enter") search.click(); };
+    detail.replaceChildren();
+    block("会话记忆", input, search).append(results);
+    return list();
+  }
   async function refresh(selected, previous) {
     const stamp = ++generation;
     notice.hidden = true;
-    nav.replaceChildren(); detail.replaceChildren(meta("正在读取…"));
+    nav.replaceChildren(button("会话记忆", memories)); detail.replaceChildren(meta("正在读取…"));
     const data = previous || (session ? await request("?"+new URLSearchParams({thread_id:session,brief:true,selected:selected || ""})) : {runs:[]});
     if (previous) {
       const full = await request("/detail?" + new URLSearchParams({thread_id:session,run_id:selected}));

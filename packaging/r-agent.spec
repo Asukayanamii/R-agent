@@ -16,6 +16,7 @@ PyInstaller 只自动收集 `.py`，漏了的表现恰好是"前端 404 / 技能
 """
 
 from pathlib import Path
+from PyInstaller.utils.hooks import collect_submodules
 
 ROOT = Path(SPECPATH).parent
 """spec 放在 `packaging/` 下，所以项目根是它的上一级。"""
@@ -33,6 +34,7 @@ a = Analysis(  # noqa: F821 - PyInstaller 在 spec 命名空间里注入这些�
         (str(SKILLS), 'app/plugins/builtin/skillbook/skills'),
     ],
     hiddenimports=[
+        *collect_submodules("app.plugins.presets"),
         # uvicorn 的协议/事件循环实现是运行时挑的，静态分析看不见
         'uvicorn.logging',
         'uvicorn.loops',

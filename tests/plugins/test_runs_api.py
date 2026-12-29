@@ -1,5 +1,6 @@
 """串起应用装配、SSE、运行记录、文件决策和会话分支。测试只使用临时工作区与假模型。"""
 
+import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
@@ -10,7 +11,9 @@ from app.plugins.builtin import model
 from benchmarks.turns import LocalModel
 
 
-def test_run_api_end_to_end(tmp_path, monkeypatch):
+@pytest.mark.parametrize("disabled", ["", "*"])
+def test_run_api_end_to_end(tmp_path, monkeypatch, disabled):
+    monkeypatch.setenv("R_AGENT_DISABLE_PRESETS", disabled)
     monkeypatch.setattr(config, "SQLITE_PATH", str(tmp_path / "session.db"))
     monkeypatch.setattr(config, "STUB_ENABLED", False)
     monkeypatch.setattr(config, "PLUGINS_ENABLED", False)
@@ -28,6 +31,8 @@ def test_run_api_end_to_end(tmp_path, monkeypatch):
 
     monkeypatch.setattr(LocalModel, "_agenerate", write)
     with TestClient(main.app) as client:
+        from app.container import get_context
+        assert bool(get_context().get("context_projector")) == (not disabled)
         thread = {"thread_id": "demo"}
         assert (
             client.put("/chat/workspace", json={**thread, "path": str(tmp_path)}).json()["code"]
@@ -35,6 +40,8 @@ def test_run_api_end_to_end(tmp_path, monkeypatch):
         )
         result = client.post("/chat/stream", json={**thread, "message": "write", "route": "fast"})
         assert "message_end" in result.text and target.read_bytes() == b"hello"
+        shards = client.get("/chat/runs/shards", params=thread).json()["data"]
+        assert len(shards) >= 3
         run = client.get("/chat/runs", params=thread).json()["data"]["runs"][0]
         assert run["status"] == "done" and run["route"] == "fast"
         def history(**opts):

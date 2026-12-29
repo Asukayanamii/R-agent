@@ -54,6 +54,11 @@ class Turn:
     tokens: int = 0
     extra_tools: list = field(default_factory=list)
     inventory: dict = field(default_factory=dict)
+    projector: Any = None
+    journal: Any = None
+    shards: dict = field(default_factory=dict)
+    protected: set = field(default_factory=set)
+    restored: set = field(default_factory=set)
     outputs: dict = field(default_factory=dict)
     schemas: dict = field(default_factory=dict)
     context_usage: list = field(default_factory=list)

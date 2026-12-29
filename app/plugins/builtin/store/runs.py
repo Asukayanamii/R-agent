@@ -9,6 +9,7 @@ from app.agent.tools.common import redact_secrets
 from app.agent.tools.diff import build_diff
 from app.common.exceptions import InvalidInput
 
+from .context import Journal
 from .snapshots import Snapshots, pack
 
 SCHEMA = """
@@ -30,7 +31,7 @@ CREATE TABLE IF NOT EXISTS run_files (
 """
 
 
-class Runs(Snapshots):
+class Runs(Snapshots, Journal):
     def __init__(self, path):
         self.path = path
         self.lock = asyncio.Lock()
@@ -42,6 +43,7 @@ class Runs(Snapshots):
         await self.db.execute("PRAGMA foreign_keys=ON")
         await self.db.executescript(SCHEMA)
         await self.setup_snapshots()
+        await self.setup_journal()
 
     async def latest_checkpoint(self, thread_id):
         if not self.path or self.path == ":memory:":
@@ -78,6 +80,8 @@ class Runs(Snapshots):
             return json.loads(rows[0][0]) if rows else {}
 
     async def save(self, turn):
+        if turn.journal and turn.final:
+            await self.capture(turn, turn.final.values.get("messages", []))
         report = turn.report()
         packed = await asyncio.to_thread(pack, turn) if turn.changes else None
         async with self.lock:
@@ -278,6 +282,7 @@ class Runs(Snapshots):
 
     async def delete(self, thread_id):
         async with self.lock:
+            await self.forget_thread(thread_id)
             await self.db.execute("DELETE FROM resume_budget WHERE thread_id=?", (thread_id,))
             await self.db.execute("DELETE FROM run_guidance WHERE thread_id=?", (thread_id,))
             await self.db.execute("DELETE FROM runs WHERE thread_id=?", (thread_id,))
