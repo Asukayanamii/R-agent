@@ -11,6 +11,7 @@ CONTRACTS = {
     "automation": Contract("flow_driver", ("configure", "state", "close")),
     "syntax": Contract("syntax_reader", ("__call__",)),
     "schedule": Contract("follow_job", ("__call__",)),
+    "wasm_tools": Contract("wasm_runtime", ("execute",)),
     "catalog": Contract("lookup_catalog", ("rows", "change")),
     "knowledge": Contract(tools=("project_knowledge",)),
     "experiments": Contract("policy_trials", ("run", "outcomes", "workflows")),

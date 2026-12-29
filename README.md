@@ -242,6 +242,7 @@ pytest -q
 | `failover` | 显式配置的无输出故障切换 |
 | `automation` | 逐流程授权的自动验证、修复与发布 |
 | `schedule` | 有限次数的后台任务，审批仍需手动处理 |
+| `wasm_tools` | 可选的第三方 WebAssembly 纯计算工具，需单独安装 `requirements-wasm.txt` 并固定模块摘要 |
 | `catalog` | [本地查询包市场与声明式 SDK](docs/插件开发SDK.md) |
 | `knowledge` | 工作区知识检索与来源定位 |
 | `syntax` | 可选的 JS/TS 语法树解析，依赖见 `requirements-syntax.txt` |
