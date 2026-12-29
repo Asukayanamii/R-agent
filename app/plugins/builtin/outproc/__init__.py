@@ -27,6 +27,8 @@ from typing import Any
 
 from langchain_core.tools import StructuredTool
 
+from app.plugins.builtin.plugin_policy import policy
+
 from app.agent.runtime import current_workspace
 from app.agent.tools.common import MAX_BYTES, clip_bytes, fail, redact_secrets
 from app.plugins.builtin.outproc.client import PROTOCOL, ExternalError, StdioClient
@@ -62,6 +64,7 @@ async def attach(ctx: Any, declaration: Declaration, config: Any = None) -> None
 
     任何一步失败都在这里抛出去（发现器会按文件名点名、不装载），并且**不留半个进程**。
     """
+    policy(ctx).require("stdio")
     if ctx.get('approvals') is None:
         raise ExternalError('外部工具需要 approvals 服务')
     source = Source(key=declaration.key, source_id=declaration.source_id)
@@ -120,6 +123,8 @@ async def _mcp_inventory(client):
         page = await client.call('tools/list', params)
         if not isinstance(page.get('tools'), list):
             raise ExternalError('MCP 工具清单应为数组')
+        if len(tools) + len(page['tools']) > 128:
+            raise ExternalError("单个来源最多注册 128 个工具")
         for spec in page['tools']:
             if not isinstance(spec, dict) or not isinstance(spec.get('name'), str):
                 raise ExternalError('MCP 工具缺少名称')
@@ -136,6 +141,8 @@ async def _mcp_inventory(client):
 def _declared_tools(inventory: Any) -> list[dict]:
     """外部系统 `declare` 回来的工具清单：坏形状的点名拒绝，不静默丢。"""
     raw = (inventory or {}).get('tools') if isinstance(inventory, dict) else None
+    if raw is not None and (not isinstance(raw, list) or len(raw) > 128):
+        raise ExternalError("单个来源需提供不超过 128 项的工具数组")
     specs: list[dict] = []
     for item in raw or []:
         if not isinstance(item, dict) or not str(item.get('name') or '').strip():

@@ -38,6 +38,7 @@ from app.harness.fragment import StructureError, fragment_from_dict
 from app.common.directory_signal import DirectorySignal
 from app.kernel import Context
 from app.kernel.utils import call_plugin
+from app.plugins.builtin.plugin_policy import policy
 from app.plugins.builtin.outproc import attach as attach_outproc
 from app.plugins.builtin.outproc.declaration import (
     SUFFIX as OUTPROC_SUFFIX,
@@ -407,9 +408,11 @@ class PluginDiscovery:
         # 也不是可编程插件，而是「出进程插件」的接入声明（装载时启动外部程序，
         # 信任规则与 `.py` 一致）。
         if path.name.endswith(OUTPROC_SUFFIX):
+            policy(self.ctx).require("stdio")
             return self._outproc_plugin(path), None
         if path.suffix == '.json':
             return self._json_plugin(path), None
+        policy(self.ctx).require("python")
         return self._python_plugin(path)
 
     def _json_plugin(self, path: Path) -> dict:
