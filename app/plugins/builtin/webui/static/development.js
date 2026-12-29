@@ -83,7 +83,7 @@
       const auto=(mode,label)=>button(label,async()=>{
         const {root,repo,base,branch,start,job}=item;
         if(mode!=="stop"){
-          const effect={review:"审查后停止",publish:"通过后提交、推送并创建 PR",merge:"通过后提交、推送、创建 PR、自审留言并合并"}[mode];
+          const effect={integrate:"审查通过后自动提交并快进本地目标分支。基线前移会先合成并重测，遇到冲突停止。",review:"审查后停止",publish:"通过后提交、推送并创建 PR",merge:"通过后提交、推送、创建 PR、自审留言并合并"}[mode];
           if(!confirm([effect,repo||root,branch+" → "+base+" @ "+start.slice(0,10),
             "本次授权 30 分钟内暂存变更，执行工作树中的测试或构建脚本，并发送差异给审查模型。",
             "最多修复两轮、20 个文件、1500 行。失败或审批时等待人工处理。"].join("\n")))return;
@@ -96,6 +96,7 @@
       else if(item.automation && ["develop","review","failed"].includes(item.phase)){
         actions.append(auto("review","自动验证修复"));
         if(item.repo)actions.append(auto("publish","自动至 PR"),auto("merge","自动至合并"));
+        else actions.append(auto("integrate","自动至本地集成"));
       }
       if(!item.automation?.running && !["running","pending","queued","paused","held"].includes(item.status)){
         if(item.phase==="waiting")actions.append(act("启动下游","activate","核验上游合并记录，在当前基线开始开发？"));

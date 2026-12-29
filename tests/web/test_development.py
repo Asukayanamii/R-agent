@@ -334,3 +334,52 @@ async def test_scoped_automation(tmp_path, monkeypatch):
             await module.scope(done, module.Permission(**permission, lines=1))
     finally:
         await center.stop()
+
+
+async def test_parallel_local_integrations(tmp_path, monkeypatch):
+    from app.plugins.builtin.tasks.task_center import root_of
+
+    module = pytest.importorskip("app.plugins.presets.automation")
+    root = tmp_path / "parallel"
+    git = repo(root)
+    driver = module.Driver()
+    center = TaskCenter(SimpleNamespace(runs=SimpleNamespace(path=":memory:")))
+    await center.start()
+    center.worker.cancel()
+    await asyncio.gather(center.worker, return_exceptions=True)
+    checks = []
+
+    async def verify(path):
+        checks.append(path)
+        return [dict(command=["pytest"])]
+
+    monkeypatch.setattr(dev, "verify", verify)
+    try:
+        keys = []
+        for filename in ("one.py", "two.py", "one.py"):
+            flow = await center.dev.create(root_of(root), filename, local=True)
+            (Path(flow["path"]) / filename).write_text(f"n={len(keys)}\n")
+            await center.db.execute("UPDATE jobs SET status='done'")
+            keys.append(flow["id"])
+            await center.dev.advance(flow["id"], "verify")
+        await center.db.execute("UPDATE jobs SET status='done'")
+        await center.db.execute("UPDATE reviews SET verdict='PASS'")
+
+        async def start(key):
+            flow = await module.load(center, key)
+            permit = {k: flow[k] for k in ("root", "repo", "branch", "base", "start", "job")}
+            await driver.configure(center, key, dict(permit, mode="integrate", confirm=True))
+
+        await asyncio.gather(*(start(k) for k in keys[:2]))
+        await asyncio.gather(*list(driver.active.values()))
+        for key in keys[:2]:
+            assert (await module.load(center, key))["phase"] == "merged", driver.state(key)
+        assert len(checks) == 4
+        head = git("rev-parse", "HEAD")
+        await start(keys[2])
+        await asyncio.gather(*list(driver.active.values()))
+        assert (await module.load(center, keys[2]))["phase"] == "committed"
+        assert git("rev-parse", "HEAD") == head and not git("status", "--porcelain")
+    finally:
+        await driver.close()
+        await center.stop()
