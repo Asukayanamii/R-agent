@@ -13,7 +13,7 @@ from app.plugins.builtin.tasks.development import authorized, command, origin, r
 
 class Permission(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    mode: Literal["review", "publish", "merge", "stop"]
+    mode: Literal["review", "publish", "merge", "integrate", "stop"]
     confirm: bool
     root: str
     repo: str
@@ -87,9 +87,12 @@ class Driver:
         else:
             if key in self.active or flow["phase"] not in {"develop", "failed", "review"}:
                 raise InvalidInput("该阶段不支持启动自动流程")
-            if permit.mode != "review":
+            if permit.mode == "integrate":
+                if flow["repo"]:
+                    raise InvalidInput("本地集成只适用于本地工作树")
+            elif permit.mode != "review":
                 if not flow["repo"]:
-                    raise InvalidInput("本地工作树只支持自动验证和修复")
+                    raise InvalidInput("本地工作树不能自动发布远程变更")
                 authorized()
             self.messages[key] = "已授权，等待当前阶段结束"
             self.active[key] = asyncio.create_task(self.run(center, flow, permit))
@@ -129,7 +132,7 @@ class Driver:
                         self.messages[key] = "验证和审查已通过，等待人工确认"
                         return
                     else:
-                        action = "publish"
+                        action = "integrate" if permit.mode == "integrate" else "publish"
                 elif phase == "pr" and permit.mode == "merge":
                     action = "merge"
                 else:
@@ -143,7 +146,7 @@ class Driver:
                 async def validate(current):
                     if flow != current or monotonic() >= end:
                         raise InvalidInput("流程发生变化或授权到期")
-                    if action in ("verify", "publish"):
+                    if action in ("verify", "publish", "integrate"):
                         await scope(current, permit)
                     if action in ("publish", "merge"):
                         if await origin(current["root"]) != permit.repo:
@@ -158,7 +161,21 @@ class Driver:
 
                 self.messages[key] = f"正在执行 {action} · 修复 {attempts}/{permit.attempts}"
                 center.notify()
-                flow = await center.dev.advance(key, action, validate=validate)
+
+                async def check_deadline():
+                    if monotonic() >= end or center.closed:
+                        raise InvalidInput("授权已失效")
+
+                flow = await center.dev.advance(
+                    key, action, validate=validate, guard=check_deadline
+                )
+                if action == "integrate":
+                    self.messages[key] = (
+                        "已在本地集成"
+                        if flow["phase"] == "merged"
+                        else "集成验证未通过，请人工核对"
+                    )
+                    return
         except asyncio.CancelledError:
             raise
         except InvalidInput as exc:

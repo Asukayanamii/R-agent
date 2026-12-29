@@ -330,7 +330,7 @@ class Development:
         )
         return f
 
-    async def integrate(self, f):
+    async def integrate(self, f, *, guard=None):
         """先在任务分支合成并重测，原工作区只允许快进。"""
         if f["phase"] == "review":
             await self.commit(f)
@@ -383,6 +383,8 @@ class Development:
             or await command(root, "status", "--porcelain")
         ):
             raise InvalidInput("目标分支发生变化，停止合并")
+        if guard:
+            await guard()
         await command(root, "merge", "--ff-only", f["sha"])
         f.update(phase="merged", merged=f["sha"])
         await self.save(f)
@@ -391,7 +393,7 @@ class Development:
         )
         return f
 
-    async def advance(self, key, action, *, validate=None):
+    async def advance(self, key, action, *, validate=None, guard=None):
         async with self.locks.setdefault(key, asyncio.Lock()):
             rows = await self.center.rows("SELECT payload FROM flows WHERE id=?", key)
             if not rows:
@@ -411,7 +413,7 @@ class Development:
                     return await planner.activate(self, f)
             if phase != "issue":
                 await self.check(f)
-            if validate:
+            if validate and action != "integrate":
                 await validate(f)
             if phase in {"issue", "failed", "develop", "review"} and action == "repair":
                 if phase == "review":
@@ -427,6 +429,10 @@ class Development:
                 and (phase == "committed" or (phase == "review" and status == "done"))
             ):
                 async with self.roots.setdefault(f["root"], asyncio.Lock()):
+                    if validate:
+                        await validate(f)
+                        # 最终快进之前重新检查授权时限。原工作树和任务分支已由 integrate 核验。
+                        return await self.integrate(f, guard=guard)
                     return await self.integrate(f)
             if (
                 f["repo"]
