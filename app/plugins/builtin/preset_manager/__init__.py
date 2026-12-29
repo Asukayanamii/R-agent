@@ -67,7 +67,23 @@ class Manager:
                     requires=list(item[1].get("inject", ())) if item else [],
                 )
             )
+        if catalog := self.ctx.get("lookup_catalog"):
+            result.extend(catalog.rows())
         return result
+
+    def require_idle(self):
+        chat = self.ctx.get("chat")
+        driver = self.ctx.get("flow_driver")
+        if (chat and (chat.active or chat.maintenance)) or getattr(driver, "active", None):
+            raise InvalidInput("请等待当前回合及自动流程结束")
+
+    async def package(self, name, revision, install):
+        async with self.lock:
+            self.require_idle()
+            catalog = self.ctx.get("lookup_catalog")
+            if not catalog:
+                raise InvalidInput("本地市场未启用")
+            await catalog.change(name, revision, install)
 
     def read(self, name, reload=False):
         path = "app.plugins.presets." + name
@@ -125,10 +141,7 @@ class Manager:
                 or action not in ("enable", "disable", "reload")
             ):
                 raise InvalidInput("插件不存在、被配置禁用或动作不受支持")
-            chat = self.ctx.get("chat")
-            driver = self.ctx.get("flow_driver")
-            if (chat and (chat.active or chat.maintenance)) or getattr(driver, "active", None):
-                raise InvalidInput("请等待当前回合及自动流程结束")
+            self.require_idle()
             old = self.active.get(name)
             if (action == "enable" and old) or (action == "disable" and not old):
                 return

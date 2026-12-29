@@ -240,6 +240,7 @@ pytest -q
 | `team_planner` | 工作树目标依赖、接口约定与建议路径重叠提示 |
 | `failover` | 显式配置的无输出故障切换 |
 | `automation` | 逐流程授权的自动验证、修复与发布 |
+| `catalog` | [本地查询包市场与声明式 SDK](docs/插件开发SDK.md) |
 | `knowledge` | 工作区知识检索与来源定位 |
 | `syntax` | 可选的 JS/TS 语法树解析，依赖见 `requirements-syntax.txt` |
 | `experiments` | 运行结果统计和合成策略对照 |

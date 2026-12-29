@@ -16,22 +16,23 @@ from app.container import get_plugin_admin
 from app.plugins.discover import SOURCE_GLOBAL, SOURCE_WORKSPACE
 from app.web.result.result import Result
 
-WHERE = {'global': SOURCE_GLOBAL, 'workspace': SOURCE_WORKSPACE}
+WHERE = {"global": SOURCE_GLOBAL, "workspace": SOURCE_WORKSPACE}
 """接口用英文枚举（`global` / `workspace`），服务层用插件库那套中文来源名。"""
 
-router = APIRouter(prefix='/plugins', tags=['plugins'])
+router = APIRouter(prefix="/plugins", tags=["plugins"])
 
 
 class PluginFileRequest(BaseModel):
-    where: Literal['global', 'workspace'] = Field(
-        'workspace', description="global = 全局插件库（装载即信任）；workspace = 当前工作区的库（需批准）"
+    where: Literal["global", "workspace"] = Field(
+        "workspace",
+        description="global = 全局插件库（装载即信任）；workspace = 当前工作区的库（需批准）",
     )
-    workspace: str = Field('', description='工作区路径；where=workspace 时必填')
-    file: str = Field(..., min_length=1, description='库里的文件名（.py / .json）')
+    workspace: str = Field("", description="工作区路径；where=workspace 时必填")
+    file: str = Field(..., min_length=1, description="库里的文件名（.py / .json）")
 
 
 class PluginEnableRequest(PluginFileRequest):
-    enabled: bool = Field(True, description='True 启用（工作区库顺带批准）；False 停用')
+    enabled: bool = Field(True, description="True 启用（工作区库顺带批准）；False 停用")
 
 
 OVERVIEW_DOC = """
@@ -66,12 +67,12 @@ REMOVE_DOC = """
 """
 
 
-@router.get('', summary='插件清单（含状态与原因）', description=OVERVIEW_DOC)
-async def list_plugins(workspace: str = '') -> Result[dict]:
+@router.get("", summary="插件清单（含状态与原因）", description=OVERVIEW_DOC)
+async def list_plugins(workspace: str = "") -> Result[dict]:
     return Result.success(data=await get_plugin_admin().overview(workspace))
 
 
-@router.post('/enable', summary='启用 / 停用一个插件', description=ENABLE_DOC)
+@router.post("/enable", summary="启用 / 停用一个插件", description=ENABLE_DOC)
 async def set_enabled(body: PluginEnableRequest) -> Result[dict]:
     payload = await get_plugin_admin().set_enabled(
         WHERE[body.where], body.workspace, body.file, body.enabled
@@ -79,13 +80,13 @@ async def set_enabled(body: PluginEnableRequest) -> Result[dict]:
     return Result.success(data=payload)
 
 
-@router.post('/reload', summary='强制重读一个插件文件', description=RELOAD_DOC)
+@router.post("/reload", summary="强制重读一个插件文件", description=RELOAD_DOC)
 async def reload_plugin(body: PluginFileRequest) -> Result[dict]:
     payload = await get_plugin_admin().reload(WHERE[body.where], body.workspace, body.file)
     return Result.success(data=payload)
 
 
-@router.post('/remove', summary='删除库里的插件文件', description=REMOVE_DOC)
+@router.post("/remove", summary="删除库里的插件文件", description=REMOVE_DOC)
 async def remove_plugin(body: PluginFileRequest) -> Result[dict]:
     payload = await get_plugin_admin().remove(WHERE[body.where], body.workspace, body.file)
     return Result.success(data=payload)
@@ -93,12 +94,27 @@ async def remove_plugin(body: PluginFileRequest) -> Result[dict]:
 
 class PresetRequest(BaseModel):
     name: str
-    action: Literal["enable","disable","reload"]
+    action: Literal["enable", "disable", "reload"]
     workspace: str = ""
 
 
 @router.post("/preset")
 async def preset(body: PresetRequest):
-    admin=get_plugin_admin()
-    await admin.presets.change(body.name,body.action)
+    admin = get_plugin_admin()
+    await admin.presets.change(body.name, body.action)
+    return Result.success(data=await admin.overview(body.workspace))
+
+
+class PackageRequest(BaseModel):
+    name: str
+    revision: str
+    install: bool
+    confirm: Literal[True]
+    workspace: str = ""
+
+
+@router.post("/catalog")
+async def package(body: PackageRequest):
+    admin = get_plugin_admin()
+    await admin.presets.package(body.name, body.revision, body.install)
     return Result.success(data=await admin.overview(body.workspace))
