@@ -13,7 +13,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
@@ -95,7 +95,7 @@ class ModelSettings:
 
     model: str = ''
     base_url: str = ''
-    api_key: str = ''
+    api_key: str = field(default='', repr=False)
     reasoning_effort: str = ''
     max_retries: int = 0
     stream_chunk_timeout: int = 300
@@ -121,11 +121,13 @@ class ModelSettings:
     def from_app_config(cls) -> 'ModelSettings':
         """引用总体配置（.env）——默认值的来源。"""
         from app.common import config
+        from .profile import development
 
+        connection = development(config) or dict(
+            model=config.LLM_MODEL, base_url=config.LLM_BASE_URL, api_key=config.LLM_API_KEY
+        )
         return cls(
-            model=config.LLM_MODEL,
-            base_url=config.LLM_BASE_URL,
-            api_key=config.LLM_API_KEY,
+            **connection,
             reasoning_effort=config.LLM_REASONING_EFFORT,
             max_retries=0,
             stream_chunk_timeout=config.LLM_STREAM_CHUNK_TIMEOUT or 0,
