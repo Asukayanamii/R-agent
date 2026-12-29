@@ -388,7 +388,7 @@ class Development:
         )
         return f
 
-    async def advance(self, key, action):
+    async def advance(self, key, action, *, validate=None):
         async with self.locks.setdefault(key, asyncio.Lock()):
             rows = await self.center.rows("SELECT payload FROM flows WHERE id=?", key)
             if not rows:
@@ -408,6 +408,8 @@ class Development:
                     return await planner.activate(self, f)
             if phase != "issue":
                 await self.check(f)
+            if validate:
+                await validate(f)
             if phase in {"issue", "failed", "develop", "review"} and action == "repair":
                 if phase == "review":
                     view = await self.center.service.history(f["job"])

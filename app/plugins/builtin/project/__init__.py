@@ -23,10 +23,12 @@ PLUGIN_ID = "builtin/project"
 
 
 async def run(root, args, timeout=25, env=None):
+    from app.agent.tools.common import execution_env
+
     proc = await asyncio.create_subprocess_exec(
         *args,
         cwd=root,
-        env=env,
+        env=execution_env(env),
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,

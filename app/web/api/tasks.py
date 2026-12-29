@@ -106,6 +106,14 @@ def task_routes(get_service):
             data=await get_service().center.dev.create(root_of(data.workspace), data.goal)
         )
 
+    @router.post("/flows/{key}/automation")
+    async def automate(key: str, data: dict):
+        center = get_service().center
+        driver = center.services("flow_driver")
+        if driver is None:
+            raise InvalidInput("自动流程插件未启用")
+        return Result.success(data=await driver.configure(center, key, data))
+
     @router.post("/flows/{key}/{action}")
     async def advance(
         key: str,

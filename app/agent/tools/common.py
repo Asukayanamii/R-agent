@@ -24,6 +24,15 @@ SECRET_MIN_LEN = 8
 """太短的值不当密钥——否则 `AUTH=1` 会把正文里所有 "1" 都抹掉。"""
 
 
+def execution_env(source=None):
+    """项目脚本不需要继承本机模型提供方的凭据。"""
+    source = os.environ if source is None else source
+    return {k:v for k,v in source.items() if not (
+        k.upper().startswith(("LLM_", "R_AGENT_DEV_", "DEEPSEEK_", "OPENAI_", "ANTHROPIC_"))
+        and SECRET_NAME.search(k)
+    )}
+
+
 def redact_secrets(text: str) -> str:
     """
     把"看起来是密钥"的环境变量值从工具输出里抹掉。
