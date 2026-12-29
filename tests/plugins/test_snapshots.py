@@ -29,8 +29,26 @@ async def test_archive_and_gc(tmp_path, monkeypatch):
         assert (await db.storage("other"))["files"] == 0
         monkeypatch.setenv("AGENT_SNAPSHOT_MB", "1")
         await db.save(Turn("t", changes={"b": (None, os.urandom(750000))}))
-        assert (await db.storage("t"))["files"] == 1
+        assert (await db.storage("t"))["files"] == 4  # 未处理项不可淘汰
         await db.delete("t")
         assert await db.db.execute_fetchall("SELECT COUNT(*) FROM snapshot_blocks") == [(0,)]
+    finally:
+        await db.db.close()
+
+
+async def test_retention_and_task_undo(tmp_path):
+    db = Runs(str(tmp_path / "runs.db"))
+    await db.open()
+    try:
+        for old, new in [(b"a", b"b"), (b"b", b"c")]:
+            t = Turn("t", task_id="task", workspace=str(tmp_path), changes={"demo": (old, new)})
+            await db.save(t)
+        for _ in range(100):
+            await db.save(Turn("t"))
+        (tmp_path / "demo").write_bytes(b"c")
+        assert await db.decide("t", t.id, None, "undo_task", str(tmp_path)) == 1
+        assert (tmp_path / "demo").read_bytes() == b"a"
+        await db.decide("t", t.id, None, "pin", str(tmp_path))
+        assert (await db.storage("t", True))["files"] == 1
     finally:
         await db.db.close()

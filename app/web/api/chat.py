@@ -66,7 +66,7 @@ class RunRequest(BaseModel):
 
 class FileDecision(RunRequest):
     path: str | None = None
-    action: Literal['accept', 'undo']
+    action: Literal['accept', 'undo', 'undo_task', 'pin', 'unpin']
 
 
 class BranchRequest(RunRequest):

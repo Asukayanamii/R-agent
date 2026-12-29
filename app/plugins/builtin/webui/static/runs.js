@@ -94,6 +94,13 @@
       }, undo ? "action warn" : "action");
     }
     if (run.files.some(f => !f.decision)) box.firstChild.append(action(null,false), action(null,true));
+    box.append(button(run.pinned?"取消固定":"固定快照",async()=>{
+      await request("/files",{run_id:run.id,action:run.pinned?"unpin":"pin"});await refresh(run.id);
+    }));
+    if(run.task_id && run.files.some(f=>!f.decision))box.append(button("撤销整个任务",()=>confirmAction("撤销",
+      "跨审批撤销该任务的全部内置文件修改，若版本不连续则停止。",async()=>{
+        await request("/files",{run_id:run.id,action:"undo_task"});await refresh(run.id);
+      })));
     box.append(meta("仅含工作区内置文件工具的变更。命令和外部工具的写入不在此列。"));
     const changes = await request("/diff?" + new URLSearchParams({thread_id:session,run_id:run.id}));
     if (generation !== stamp) return;
@@ -205,7 +212,7 @@
       bar.value = u.stored;
       bar.setAttribute("aria-label","快照存储占用");
       box.append(meta("已存 "+bytes(u.stored)+"　原文 "+bytes(u.raw)+"　上限 "+(u.limit?bytes(u.limit):"未设置")),bar);
-      box.append(meta("归档包含修改前后的完整文件，可能含敏感内容。清理只移除已接受或已撤销的快照。"));
+      box.append(meta("归档包含修改前后的完整文件，可能含敏感内容。清理只移除未固定且已处理的快照。未处理或固定的快照可能超过容量上限。"));
       if (u.files) box.append(button("下载 ZIP",()=>{ location.href="/chat/runs/archive"+query; }));
       if (u.decided) box.append(button("清理已处理快照",()=>confirmAction("清理","将永久删除这些快照，工作区文件保留。",async()=>{
         const result = await fetch("/chat/runs/storage"+query,{method:"DELETE"});
