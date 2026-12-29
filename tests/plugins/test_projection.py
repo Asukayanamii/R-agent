@@ -49,3 +49,48 @@ async def test_projection_restart_and_interrupted_update(tmp_path):
         assert await store.db.execute_fetchall("SELECT count(*) FROM history_rows") == [(10,)]
     finally:
         await store.db.close()
+
+
+async def test_graph_text_append_skips_prefix(tmp_path, monkeypatch):
+    from app.kernel import Context
+    from app.plugins.builtin.store import context
+    from benchmarks.turns import seed, setup
+
+    ctx = Context()
+    try:
+        service = await setup(ctx, tmp_path)
+        await seed(service, tmp_path, "text", 0)
+        lengths = []
+        original = context.build_history
+
+        def measure(values):
+            lengths.append(len(values["messages"]))
+            return original(values)
+
+        monkeypatch.setattr(context, "build_history", measure)
+        for message in ("a", "b", "tool", "c"):
+            assert "message_end" in [e.type async for e in service.stream("text", message)]
+        assert lengths == [2, 2, 8, 2]
+        version = await service.runs.latest_checkpoint("text")
+        page = await service.runs.history_page("text", version, 20, None, False)
+        assert page.messages == (await service.history("text")).messages
+    finally:
+        await ctx.fiber.dispose()
+
+
+def test_replacement_invalidates_append_proof():
+    from langchain_core.messages import HumanMessage
+
+    from app.agent.turn import Turn, current_turn
+    from app.plugins.builtin.loop import MessageChannel, _merge_messages
+
+    channel = MessageChannel(_merge_messages, snapshot_frequency=32)
+    turn = Turn("t", before="a")
+    token = current_turn.set(turn)
+    try:
+        channel.update([[HumanMessage(content="a", id="same")]])
+        assert turn.appended == {0: "same"}
+        channel.update([[HumanMessage(content="b", id="same")]])
+        assert turn.appended is None
+    finally:
+        current_turn.reset(token)

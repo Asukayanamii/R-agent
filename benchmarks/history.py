@@ -7,8 +7,11 @@ import tempfile
 import tracemalloc
 from pathlib import Path
 from time import perf_counter
+from types import SimpleNamespace
 
-from app.harness.events import HistoryMessage, HistoryView
+from langchain_core.messages import AIMessage, HumanMessage
+
+from app.agent.turn import Turn
 from app.plugins.builtin.store.runs import Runs
 
 
@@ -20,18 +23,15 @@ async def run(count):
             await store.db.execute(
                 "CREATE TABLE checkpoints(thread_id,checkpoint_ns,checkpoint_id)"
             )
-            view = HistoryView(
-                messages=[
-                    HistoryMessage(role="user", content=str(i) + "a" * 4500, id=str(i))
-                    for i in range(count)
-                ]
-            )
+            messages = [HumanMessage(content=str(i) + "a" * 4500, id=str(i)) for i in range(count)]
+            turn = Turn("t", final=SimpleNamespace(values={"messages": messages}))
             for version in ("a", "b"):
                 await store.db.execute("INSERT INTO checkpoints VALUES('t','',?)", (version,))
                 await store.db.commit()
                 tracemalloc.start()
                 start = perf_counter()
-                writes = await store.cache_history("t", version, view)
+                turn.after = version
+                writes = await store.warm_history(turn)
                 print(
                     version,
                     "rows",
@@ -43,7 +43,9 @@ async def run(count):
                 )
                 tracemalloc.stop()
                 assert writes == (count if version == "a" else 1)
-                view.messages.append(HistoryMessage(role="assistant", content="answer"))
+                turn.before = version
+                turn.appended = {len(messages): "answer"}
+                messages.append(AIMessage(content="answer", id="answer"))
             times = []
             for _ in range(100):
                 start = perf_counter()

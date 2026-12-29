@@ -24,6 +24,7 @@ from langgraph.prebuilt import tools_condition
 from app.agent.compaction.runtime import COMPACT_NODE
 from app.agent.nodes import make_model_node
 from app.agent.tool_calls import next_tool_step
+from app.agent.turn import current_turn
 from app.harness.circuit import append_failures
 from app.harness.fragment import (
     COMPACTION,
@@ -65,7 +66,24 @@ class MessageChannel(DeltaChannel):
     """仅调整本次图运行的通道实例，不修改其他会话的快照频率。"""
 
     def update(self, values):
+        turn = current_turn.get()
+        track = values and turn and turn.before and turn.appended is not None
+        if track:
+            previous = len(self.get()) if self.is_available() else 0
         changed = super().update(values)
+        if track:
+            simple = all(
+                isinstance(batch, list) and all(type(m) in (HumanMessage, AIMessage) for m in batch)
+                for batch in values
+            )
+            if simple and changed and len(self.get()) == previous + sum(map(len, values)):
+                # 最终快照可能重放末次更新。相同位置、相同 ID 只记一次。
+                for index, message in enumerate(self.get()[previous:], previous):
+                    if not message.id or turn.appended.setdefault(index, message.id) != message.id:
+                        turn.appended = None
+                        break
+            else:
+                turn.appended = None
         if changed:
             messages = self.get()
             sample = messages[-32:]
