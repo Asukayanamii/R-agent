@@ -383,3 +383,47 @@ async def test_parallel_local_integrations(tmp_path, monkeypatch):
     finally:
         await driver.close()
         await center.stop()
+
+
+async def test_authorized_downstream(tmp_path):
+    from app.plugins.builtin.tasks.task_center import root_of
+
+    planner = pytest.importorskip("app.plugins.presets.team_planner").Planner()
+    automation = pytest.importorskip("app.plugins.presets.automation")
+    driver = automation.Driver()
+    root = tmp_path / "chain"
+    git = repo(root)
+    center = TaskCenter(
+        SimpleNamespace(
+            runs=SimpleNamespace(path=":memory:"),
+            services=lambda name: {"team_planner": planner, "flow_driver": driver}.get(name),
+        )
+    )
+    await center.start()
+    center.worker.cancel()
+    await asyncio.gather(center.worker, return_exceptions=True)
+    try:
+        first, second = await planner.create(
+            center.dev, root_of(root), ["first", "second"], [[], [1]], [], ""
+        )
+        key = second["id"]
+        options = {k: second[k] for k in ("root", "base", "repo", "start", "branch")}
+        options.update(mode="review", confirm=True)
+        with pytest.raises(InvalidInput, match="上游"):
+            await driver.configure(center, key, options)
+        options.update(upstream=[first["id"]])
+        await driver.configure(center, key, options)
+        await asyncio.sleep(0.1)
+        assert not Path(second["path"]).exists()
+        await driver.configure(center, key, dict(options, mode="stop"))
+        assert not driver.state(key)["running"]
+        await driver.configure(center, key, options)
+        first.update(phase="merged", merged=git("rev-parse", "HEAD"))
+        await center.dev.save(first)
+        async with asyncio.timeout(15):
+            while (await automation.load(center, key))["phase"] == "waiting":
+                await asyncio.sleep(0.05)
+        assert (await automation.load(center, key))["phase"] == "develop"
+        assert Path(second["path"]).is_dir()
+    finally:
+        await center.stop()

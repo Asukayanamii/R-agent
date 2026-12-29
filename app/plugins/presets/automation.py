@@ -20,7 +20,8 @@ class Permission(BaseModel):
     base: str
     branch: str
     start: str
-    job: str
+    job: str | None = None
+    upstream: list[str] = Field(default_factory=list, max_length=4)
     attempts: int = Field(default=2, ge=0, le=3)
     minutes: int = Field(default=30, ge=1, le=120)
     files: int = Field(default=20, ge=1, le=100)
@@ -85,7 +86,21 @@ class Driver:
                 self.active.pop(key, None)
             self.messages[key] = "已停止推进，请核对当前任务与远端状态"
         else:
-            if key in self.active or flow["phase"] not in {"develop", "failed", "review"}:
+            if flow["phase"] == "waiting":
+                expected = flow.get("plan", {}).get("depends", [])
+                if (
+                    not expected
+                    or expected != permit.upstream
+                    or flow["repo"]
+                    or not center.services("team_planner")
+                ):
+                    raise InvalidInput("请确认上游依赖并启用协作插件")
+            if key in self.active or flow["phase"] not in {
+                "develop",
+                "failed",
+                "review",
+                "waiting",
+            }:
                 raise InvalidInput("该阶段不支持启动自动流程")
             if permit.mode == "integrate":
                 if flow["repo"]:
@@ -99,11 +114,44 @@ class Driver:
         center.notify()
         return self.state(key)
 
+    async def wait_for_parents(self, center, flow, end):
+        key = flow["id"]
+
+        async def validate(current):
+            if current != flow or center.closed or monotonic() >= end:
+                raise InvalidInput("下游任务发生变化或授权已过期")
+
+        while True:
+            event = center.changed
+            await validate(await load(center, key))
+            waiting = []
+            for parent_id in flow["plan"]["depends"]:
+                parent = await load(center, parent_id)
+                if (
+                    parent["root"] != flow["root"]
+                    or parent["base"] != flow["base"]
+                    or parent["repo"]
+                ):
+                    raise InvalidInput("上游工作区或分支已变化")
+                if parent["phase"] != "merged":
+                    waiting.append(parent_id)
+            if not waiting:
+                return await center.dev.advance(key, "activate", validate=validate)
+            self.messages[key] = f"等待 {len(waiting)} 个上游任务完成本地集成"
+            try:
+                await asyncio.wait_for(event.wait(), max(0, min(15, end - monotonic())))
+            except TimeoutError:
+                pass
+
     async def run(self, center, flow, permit):
         key = flow["id"]
         end = monotonic() + permit.minutes * 60
         attempts = 0
         try:
+            if flow["phase"] == "waiting":
+                flow = await self.wait_for_parents(center, flow, end)
+                self.messages[key] = "已核验上游，等待下游开发完成"
+                center.notify()
             while not center.closed:
                 event = center.changed
                 if monotonic() >= end:

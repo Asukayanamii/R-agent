@@ -410,6 +410,8 @@ class Development:
                 if not planner:
                     raise InvalidInput("请先启用工作树依赖插件")
                 async with self.roots.setdefault(f["root"], asyncio.Lock()):
+                    if validate:
+                        await validate(f)
                     return await planner.activate(self, f)
             if phase != "issue":
                 await self.check(f)
