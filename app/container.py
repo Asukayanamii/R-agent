@@ -64,6 +64,7 @@ async def _load_plugins(ctx: Context) -> None:
         context,
         exporters,
         graph_tools,
+        plugin_policy,
         model,
         protocol,
         project,
@@ -87,6 +88,7 @@ async def _load_plugins(ctx: Context) -> None:
     # 必需：存储（checkpointer + 索引 + 审计，先上，别的都建在它上面）、模型与重试
     # （loop 的模型调用链靠它们；没配 key 时模型插件给占位实现）、协议（wire 形状与编码）、
     # 工具箱（工具服务，loop 的服务依赖）。
+    await ctx.plugin(plugin_policy.plugin, essential=True)
     await ctx.plugin(store.plugin, store.default_config(), essential=True)
     await ctx.plugin(model.plugin, model.default_config(), essential=True)
     await ctx.plugin(retry.plugin, retry.default_config(), essential=True)

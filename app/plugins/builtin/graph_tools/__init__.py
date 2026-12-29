@@ -159,7 +159,11 @@ class GraphTools(Service):
         super().__init__(ctx, 'graph_tools')
         options = dict(config or {})
         self.enabled = bool(options.get('enabled', True))
-        self.allow_install_plugin = bool(options.get('allow_install_plugin', False))
+        from app.plugins.builtin.plugin_policy import policy
+
+        self.allow_install_plugin = (
+            bool(options.get('allow_install_plugin', False)) and policy(ctx).mode == 'trusted'
+        )
 
     # ---------------------------------------------------------------- 工具
     def tools(self) -> list[Any]:

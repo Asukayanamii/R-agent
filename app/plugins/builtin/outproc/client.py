@@ -34,6 +34,10 @@ logger = logging.getLogger(__name__)
 PROTOCOL = 'plugin:v1'
 """这一版实现并**冻结**的协议版本；能力位不认识就忽略（与事件协议同一条规则）。"""
 
+MAX_FRAME = 4 * 1024 * 1024
+MAX_PENDING = 32
+MAX_EVENT = 8192
+
 DEFAULT_TIMEOUT = 120.0
 """单次调用的宿主侧超时（秒）。声明文件可以覆盖（`timeout_ms`）。"""
 
@@ -89,7 +93,7 @@ class StdioClient:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=self.cwd,
-                limit=4 * 1024 * 1024,
+                limit=MAX_FRAME,
                 env=self.env,
             )
         except NotImplementedError as error:
@@ -108,6 +112,8 @@ class StdioClient:
             raise self._dead_reason()
         if self.proc is None or self.proc.returncode is not None:
             raise ExternalError(f'外部系统已退出（exit={self.exit_code()}）：{self.label}')
+        if len(self._pending) >= MAX_PENDING:
+            raise ExternalError("外部插件并发调用已达上限")
         self._seq += 1
         request_id = self._seq
         frame: dict[str, Any] = {'id': request_id, 'method': method}
@@ -185,6 +191,8 @@ class StdioClient:
         if proc is None or proc.stdin is None:
             raise ExternalError(f'外部系统还没有 stdin：{self.label}')
         payload = (json.dumps(frame, ensure_ascii=False) + '\n').encode('utf-8')
+        if len(payload) > MAX_FRAME:
+            raise ExternalError("发往外部插件的消息过大")
         async with self._write_lock:
             try:
                 proc.stdin.write(payload)
@@ -198,7 +206,12 @@ class StdioClient:
         while True:
             try:
                 raw = await self.proc.stdout.readline()
-            except (ValueError, ConnectionResetError):  # 读取被取消 / 管道断了
+            except ValueError:
+                self._fail_pending(ExternalError("外部插件响应超出上限"))
+                if self.proc.returncode is None:
+                    await asyncio.to_thread(_kill_tree, self.proc.pid, self.label)
+                return
+            except ConnectionResetError:
                 break
             if not raw:
                 break
@@ -207,7 +220,7 @@ class StdioClient:
                 continue
             try:
                 frame = json.loads(text)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 logger.warning('外部插件 %s 发了非 JSON 的行：%s', self.label, redact_secrets(text)[:200])
                 continue
             if not isinstance(frame, dict):
@@ -227,6 +240,8 @@ class StdioClient:
                     break
                 continue
             if request_id is None:
+                if len(raw) > MAX_EVENT:
+                    continue
                 self.events.append(frame)
                 del self.events[:-100]  # 越界帧：事件 / 日志，不参与应答匹配
                 continue
