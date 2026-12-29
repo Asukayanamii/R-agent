@@ -9,6 +9,7 @@ import aiosqlite
 
 from app.harness.events import HistoryResponse
 
+from .cold import ColdStore, encode
 from .shards import capture
 
 SCHEMA = """
@@ -84,7 +85,7 @@ def _serialize(thread, messages, changes):
         )
 
 
-class Journal:
+class Journal(ColdStore):
     capture = staticmethod(capture)
 
     async def setup_journal(self):
@@ -93,12 +94,13 @@ class Journal:
         if "digest" not in {row[1] for row in columns}:
             await self.db.execute("ALTER TABLE history_rows ADD COLUMN digest BLOB")
         self.projection_lock = asyncio.Lock()
+        await self.setup_cold()
         try:
             await self.db.executescript("""
               CREATE VIRTUAL TABLE IF NOT EXISTS shard_fts USING fts5(
                   raw, content='shards',content_rowid='rowid', tokenize='trigram');
-              CREATE TRIGGER IF NOT EXISTS shard_search AFTER INSERT ON shards
-              BEGIN INSERT INTO shard_fts(rowid,raw) VALUES(new.rowid,new.raw); END;
+              CREATE TEMP TRIGGER IF NOT EXISTS shard_text_index AFTER INSERT ON shards
+              BEGIN INSERT INTO shard_fts(rowid,raw) VALUES(new.rowid,shard_text(new.raw)); END;
             """)
             self.fts = True
         except aiosqlite.OperationalError:
@@ -110,6 +112,20 @@ class Journal:
             await self.db.execute(f"DELETE FROM {table} WHERE thread=?", (thread,))
 
     async def append_shards(self, thread, rows):
+        if len(rows) > 1:
+            async with self.reader() as db:
+                known = {
+                    row[0]
+                    for row in await db.execute_fetchall(
+                        "SELECT ref FROM shards JOIN vaults USING(vault) WHERE thread=?", (thread,)
+                    )
+                }
+            rows = [row for row in rows if row[0] not in known]
+        if not rows:
+            return
+        rows = await asyncio.to_thread(
+            lambda: [(ref, kind, encode(raw), calls) for ref, kind, raw, calls in rows]
+        )
         async with self.lock:
             try:
                 await self.db.execute(
@@ -159,12 +175,12 @@ class Journal:
             match = " AND s.rowid IN (SELECT rowid FROM shard_fts WHERE shard_fts MATCH ?)"
             params.append('"' + query.replace('"', '""') + '"')
         elif query:
-            match = " AND instr(lower(raw),lower(?))>0"
+            match = " AND instr(lower(shard_text(raw)),lower(?))>0"
             params.append(query)
-        async with self.reader() as db:
+        async with self.journal_reader() as db:
             rows = await db.execute_fetchall(
-                """SELECT ref,kind,coalesce(mode,'auto'),length(raw),
-                substr(raw,1,160),substr(summary,1,120) FROM shards s JOIN vaults USING(vault)
+                """SELECT ref,kind,coalesce(mode,'auto'),length(shard_text(raw)),
+                substr(shard_text(raw),1,160),substr(summary,1,120) FROM shards s JOIN vaults USING(vault)
                 LEFT JOIN shard_refs USING(vault,ref) WHERE thread=?"""
                 + match
                 + " ORDER BY s.rowid DESC LIMIT 16 OFFSET ?",
@@ -175,9 +191,9 @@ class Journal:
         ]
 
     async def read_shard(self, thread, ref, offset=0):
-        async with self.reader() as db:
+        async with self.journal_reader() as db:
             rows = await db.execute_fetchall(
-                """SELECT substr(raw,?,6001) FROM shards JOIN vaults USING(vault)
+                """SELECT substr(shard_text(raw),?,6001) FROM shards JOIN vaults USING(vault)
                 WHERE thread=? AND ref=?""",
                 (offset + 1, thread, ref),
             )
@@ -187,9 +203,9 @@ class Journal:
         return raw[:6000] + (f"\n下一页 offset={offset + 6000}" if len(raw) > 6000 else "")
 
     async def recall_tool(self, thread, call):
-        async with self.reader() as db:
+        async with self.journal_reader() as db:
             rows = await db.execute_fetchall(
-                """SELECT json_extract(raw,'$['||pos||'].content')
+                """SELECT json_extract(shard_text(raw),'$['||pos||'].content')
                 FROM tool_refs JOIN vaults USING(vault) JOIN shards USING(vault,ref)
                 WHERE thread=? AND call=?""",
                 (thread, call),

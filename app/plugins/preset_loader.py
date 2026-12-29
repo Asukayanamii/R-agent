@@ -4,6 +4,7 @@ from app.plugins.builtin.preset_manager import Contract, plugin_for
 
 CONTRACTS = {
     "context_manager": Contract("context_projector", ("__call__",), ("context_manage",)),
+    "memory_search": Contract(tools=("memory_search",)),
     "team_planner": Contract("team_planner", ("create", "activate")),
     "failover": Contract("model_fallback", ("__call__",)),
     "automation": Contract("flow_driver", ("configure", "state", "close")),
