@@ -88,6 +88,15 @@ async def timeline(thread_id: str, brief: bool = False, selected: str = ""):
     return Result.success(data=data)
 
 
+@router.get("/runs/shards")
+async def shards(thread_id: str, query: str = Query("", max_length=256),
+                 offset: int = Query(0, ge=0, le=2**31), ref: str = ""):
+    store = get_service().runs
+    if ref:
+        return Result.success(data=await store.read_shard(thread_id, ref, offset))
+    return Result.success(data=await store.list_shards(thread_id, query, offset))
+
+
 @router.get('/runs/detail')
 async def run_detail(thread_id: str, run_id: str):
     return Result.success(data=await get_service().runs.detail(thread_id, run_id))
@@ -310,7 +319,12 @@ async def chat_history(
     before: int | None = Query(None, ge=0),
     brief: bool = False,
 ) -> Result[HistoryResponse]:
-    view, pending = await get_service().history_and_pending(thread_id)
+    service = get_service()
+    if limit and hasattr(service, "history_page"):
+        page = await service.history_page(thread_id, limit, before, brief)
+        if page is not None:
+            return Result.success(data=page)
+    view, pending = await service.history_and_pending(thread_id)
     end = len(view.messages) if before is None else min(len(view.messages), before)
     start = max(0, end-limit) if limit else 0
     rows = view.messages[start:end]

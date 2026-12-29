@@ -1,0 +1,209 @@
+"""原始消息只追加，引用和可重建的历史投影单独存储。"""
+
+import asyncio
+import json
+from uuid import uuid4
+
+import aiosqlite
+
+from app.harness.events import HistoryResponse
+
+from .shards import capture
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS vaults(thread TEXT PRIMARY KEY, vault TEXT UNIQUE NOT NULL);
+CREATE TABLE IF NOT EXISTS shards(
+    vault TEXT, ref TEXT, kind TEXT, raw TEXT NOT NULL, PRIMARY KEY(vault,ref)
+);
+CREATE TRIGGER IF NOT EXISTS immutable_update BEFORE UPDATE ON shards
+BEGIN SELECT RAISE(ABORT,'immutable shard'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_delete BEFORE DELETE ON shards
+BEGIN SELECT RAISE(ABORT,'immutable shard'); END;
+CREATE TRIGGER IF NOT EXISTS immutable_insert BEFORE INSERT ON shards
+WHEN EXISTS(SELECT 1 FROM shards WHERE vault=new.vault AND ref=new.ref)
+BEGIN SELECT RAISE(IGNORE); END;
+CREATE TABLE IF NOT EXISTS shard_refs(
+    vault TEXT,ref TEXT,mode TEXT,summary TEXT,
+    PRIMARY KEY(vault,ref), FOREIGN KEY(vault,ref) REFERENCES shards(vault,ref)
+);
+CREATE TABLE IF NOT EXISTS tool_refs(
+    vault TEXT,call TEXT,ref TEXT,pos INTEGER, PRIMARY KEY(vault,call)
+);
+CREATE TABLE IF NOT EXISTS history_heads(thread TEXT PRIMARY KEY, version TEXT, size INTEGER, meta TEXT);
+CREATE TABLE IF NOT EXISTS history_rows(
+    thread TEXT,pos INTEGER,full TEXT,brief TEXT, PRIMARY KEY(thread,pos)
+);
+"""
+
+
+def brief_row(m):
+    if not m.tool_calls and len(m.content) <= 4000:
+        return m
+    return m.model_copy(
+        update={
+            "content": m.content[:4000],
+            "truncated": len(m.content) > 4000,
+            "tool_calls": [
+                t.model_copy(update=dict(args={}, result=None, error=None, diff=None))
+                for t in m.tool_calls
+            ],
+        }
+    )
+
+
+def _serialize(thread, view):
+    return [
+        (thread, i, m.model_dump_json(), brief_row(m).model_dump_json())
+        for i, m in enumerate(view.messages)
+    ]
+
+
+class Journal:
+    capture = staticmethod(capture)
+
+    async def setup_journal(self):
+        await self.db.executescript(SCHEMA)
+        try:
+            await self.db.executescript("""
+              CREATE VIRTUAL TABLE IF NOT EXISTS shard_fts USING fts5(
+                  raw, content='shards',content_rowid='rowid', tokenize='trigram');
+              CREATE TRIGGER IF NOT EXISTS shard_search AFTER INSERT ON shards
+              BEGIN INSERT INTO shard_fts(rowid,raw) VALUES(new.rowid,new.raw); END;
+            """)
+            self.fts = True
+        except aiosqlite.OperationalError:
+            self.fts = False
+
+    async def forget_thread(self, thread):
+        # 断开映射。复用 thread_id 也不能重新打开原会话。
+        for table in ("vaults", "history_heads", "history_rows"):
+            await self.db.execute(f"DELETE FROM {table} WHERE thread=?", (thread,))
+
+    async def append_shards(self, thread, rows):
+        async with self.lock:
+            try:
+                await self.db.execute(
+                    "INSERT OR IGNORE INTO vaults VALUES(?,?)", (thread, uuid4().hex)
+                )
+                vault = (
+                    await self.db.execute_fetchall(
+                        "SELECT vault FROM vaults WHERE thread=?", (thread,)
+                    )
+                )[0][0]
+                await self.db.executemany(
+                    "INSERT INTO shards VALUES(?,?,?,?)",
+                    [(vault, ref, kind, raw) for ref, kind, raw, _ in rows],
+                )
+                await self.db.executemany(
+                    "INSERT OR IGNORE INTO tool_refs VALUES(?,?,?,?)",
+                    [(vault, call, ref, pos) for ref, _, _, calls in rows for call, pos in calls],
+                )
+                await self.db.commit()
+            except BaseException:
+                await self.db.rollback()
+                raise
+
+    async def set_reference(self, thread, ref, mode, summary):
+        async with self.lock:
+            cur = await self.db.execute(
+                """INSERT OR REPLACE INTO shard_refs
+                SELECT vault,ref,?,? FROM shards JOIN vaults USING(vault) WHERE thread=? AND ref=?""",
+                (mode, summary, thread, ref),
+            )
+            await self.db.commit()
+            return bool(cur.rowcount)
+
+    async def references(self, thread):
+        async with self.lock:
+            rows = await self.db.execute_fetchall(
+                """SELECT ref,mode,summary FROM shard_refs
+                JOIN vaults USING(vault) WHERE thread=? AND mode!='auto'""",
+                (thread,),
+            )
+        return {ref: (mode, summary) for ref, mode, summary in rows}
+
+    async def list_shards(self, thread, query="", offset=0):
+        params = [thread]
+        match = ""
+        if query and self.fts and len(query) >= 3 and "\x00" not in query:
+            match = " AND s.rowid IN (SELECT rowid FROM shard_fts WHERE shard_fts MATCH ?)"
+            params.append('"' + query.replace('"', '""') + '"')
+        elif query:
+            match = " AND instr(lower(raw),lower(?))>0"
+            params.append(query)
+        async with self.reader() as db:
+            rows = await db.execute_fetchall(
+                """SELECT ref,kind,coalesce(mode,'auto'),length(raw),
+                substr(raw,1,160),substr(summary,1,120) FROM shards s JOIN vaults USING(vault)
+                LEFT JOIN shard_refs USING(vault,ref) WHERE thread=?"""
+                + match
+                + " ORDER BY s.rowid DESC LIMIT 16 OFFSET ?",
+                (*params, offset),
+            )
+        return [
+            dict(ref=r, kind=k, mode=m, chars=n, preview=p, summary=s) for r, k, m, n, p, s in rows
+        ]
+
+    async def read_shard(self, thread, ref, offset=0):
+        async with self.reader() as db:
+            rows = await db.execute_fetchall(
+                """SELECT substr(raw,?,6001) FROM shards JOIN vaults USING(vault)
+                WHERE thread=? AND ref=?""",
+                (offset + 1, thread, ref),
+            )
+        if not rows:
+            return "引用不存在"
+        raw = rows[0][0]
+        return raw[:6000] + (f"\n下一页 offset={offset + 6000}" if len(raw) > 6000 else "")
+
+    async def recall_tool(self, thread, call):
+        async with self.reader() as db:
+            rows = await db.execute_fetchall(
+                """SELECT json_extract(raw,'$['||pos||'].content')
+                FROM tool_refs JOIN vaults USING(vault) JOIN shards USING(vault,ref)
+                WHERE thread=? AND call=?""",
+                (thread, call),
+            )
+        return rows[0][0] if rows and isinstance(rows[0][0], str) else None
+
+    async def cache_history(self, thread, version, view):
+        rows = await asyncio.to_thread(_serialize, thread, view)
+        meta = view.compaction.model_dump_json() if view.compaction else None
+        async with self.lock:
+            if await self.latest_checkpoint(thread) != version:
+                return
+            try:
+                await self.db.execute("DELETE FROM history_rows WHERE thread=?", (thread,))
+                await self.db.executemany("INSERT INTO history_rows VALUES(?,?,?,?)", rows)
+                await self.db.execute(
+                    "INSERT OR REPLACE INTO history_heads VALUES(?,?,?,?)",
+                    (thread, version, len(rows), meta),
+                )
+                await self.db.commit()
+            except BaseException:
+                await self.db.rollback()
+                raise
+
+    async def history_page(self, thread, version, limit, before, brief):
+        async with self.lock:
+            data = await self.db.execute_fetchall(
+                "SELECT size,meta FROM history_heads WHERE thread=? AND version=?",
+                (thread, version),
+            )
+            if not data:
+                return None
+            size, meta = data[0]
+            end = min(size, before) if before is not None else size
+            start = max(0, end - limit)
+            col = "brief" if brief else "full"
+            rows = await self.db.execute_fetchall(
+                f"SELECT {col} FROM history_rows WHERE thread=? AND pos>=? AND pos<? ORDER BY pos",
+                (thread, start, end),
+            )
+        return HistoryResponse(
+            thread_id=thread,
+            start=start,
+            next_before=start or None,
+            messages=[json.loads(row[0]) for row in rows],
+            compaction=json.loads(meta) if meta else None,
+        )

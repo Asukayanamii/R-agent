@@ -50,6 +50,8 @@ async def recall_result(ref: str, offset: int = 0) -> str:
     """按引用回读当前上下文中的历史工具输出，每页最多 6000 字符，offset 从零开始。"""
     turn = current_turn.get()
     raw = turn.outputs.get(ref) if turn else None
+    if raw is None and turn and turn.journal and not turn.review:
+        raw = await turn.journal.recall_tool(turn.thread_id, ref)
     if raw is None:
         return "引用已失效，请重新查询"
     start = max(0, offset)
@@ -106,7 +108,7 @@ def slim(turn, messages):
                 note = "相同结果见后续调用 " + seen[raw]
             elif len(raw) > 8000 and name != "recall_result":
                 note = raw[:1800] + "\n…\n" + raw[-400:]
-            if note:
+            if note and ref not in turn.restored:
                 turn.outputs[ref] = raw
                 m = m.model_copy(update={"content": note + "\n历史原文 recall_result 引用 " + ref})
             seen[raw] = ref

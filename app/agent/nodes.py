@@ -184,6 +184,16 @@ def make_model_node(
                 len(messages),
             )
 
+        if turn and turn.journal and turn.projector and not turn.review:
+            try:
+                projected, hint = await turn.projector(
+                    turn, state["messages"], compaction["from_index"] if summary else 0
+                )
+                if hint:
+                    prompt += "\n" + hint
+                messages = projected
+            except Exception:
+                logger.exception("上下文投影不可用，本次使用默认上下文")
         scope = os.path.normcase(os.path.realpath(workspace or '.'))
         tools = [t for t in registry.snapshot()
                  if (getattr(t, 'metadata', None) or {}).get('scope') in (None, '', scope)]

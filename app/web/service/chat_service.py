@@ -49,11 +49,13 @@ class ChatService:
         protocol: Any,
         skill_extra_roots: Any = None,
         runs: Any = None,
+        services: Any = None,
     ) -> None:
         """`index` / `workspaces` 是 `builtin/store` 插件提供的服务（鸭子类型：不 import 插件）；
         `skill_extra_roots` 是**现取**插件技能库的可调用对象（`builtin/skillbook` 那类），
         这样 `/skills` 与 `/skill:<名字>` 与提示词里的索引看到的是同一批技能。"""
         self.runs = runs
+        self.services = services or (lambda name: None)
         self.active: dict[str, Turn] = {}
         self.maintenance = set()
         self.center = None
@@ -89,6 +91,9 @@ class ChatService:
     async def _observe(self, thread_id, stream, route='auto', *, resume=False):
         self._require_idle(thread_id)
         turn = Turn(thread_id, route)
+        turn.projector = self.services("context_projector")
+        if hasattr(self.runs, "append_shards"):
+            turn.journal = self.runs
         db = getattr(self.runs, "path", None)
         if db and str(db) != ":memory:":
             turn.index_path = str(db) + ".symbols.db"
@@ -464,6 +469,13 @@ class ChatService:
         await self._record(thread_id, title="", workspace=workspace)   # title 空串不会覆盖已有标题（见 DAO）
         logger.info("放弃待确认 thread=%s 条数=%d", thread_id, count)
         return count
+
+    async def history_page(self, thread_id, limit, before, brief):
+        if thread_id not in self.active and hasattr(self._runner, "history_page"):
+            return await self._runner.history_page(
+                thread_id, await self._scope_workspace(thread_id), limit, before, brief
+            )
+        return None
 
     async def history_and_pending(self, thread_id):
         if hasattr(self._runner, "history_and_pending"):

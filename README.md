@@ -226,3 +226,8 @@ pytest -q
 ### 长会话和开发工作流
 
 顶栏的「运行记录」提供任务用量、按文件撤销、存储管理与策略评估。「任务中心」管理预约任务、项目记忆和独立工作树。可以在干净的本地 Git 仓库并行开发多个目标。GitHub 发布默认关闭，开启后仍须逐步确认测试、提交和合并。配置与使用限制见[运行记录与工作区工具](docs/运行记录与工作区工具.md)。
+
+### 内置与预置插件
+
+会话存储、运行记录和历史索引由 `builtin/store` 提供。可选功能放在 `app/plugins/presets/`，在 `app/plugins/preset_loader.py` 登记，使用与其他插件相同的注册和卸载机制。可删除单个预置模块，或在启动前用 `R_AGENT_DISABLE_PRESETS=context_manager` 停用，多个名字用逗号分开，`*` 全部停用。自行替换时先禁用旧实现，再由插件提供同一服务。
+`preset/context_manager` 注册 `context_manage` 工具和异步 `context_projector(turn, messages, cut) -> (messages, hint)` 服务。停用后继续使用原生自动压缩与历史记录。

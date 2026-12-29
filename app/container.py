@@ -118,6 +118,11 @@ async def _load_plugins(ctx: Context) -> None:
             logger.warning('可选插件 %s 未装载：%s', name, error)
 
 
+    from app.plugins import preset_loader
+
+    await preset_loader.install(ctx)
+
+
 def _compaction_settings(ctx: Context):
     """压缩设置：优先取插件（用户可能覆盖过它的配置），插件不在就引用总体配置。"""
     from app.agent.compaction.policy import CompactionSettings
@@ -240,6 +245,7 @@ async def startup() -> None:
         ctx.get("protocol"),
         skill_extra_roots=lambda: _skill_extra_roots(ctx),
         runs=ctx.get("runs"),
+        services=ctx.get,
     )
     _provide(ctx, "chat", service)
 
