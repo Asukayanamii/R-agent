@@ -187,7 +187,10 @@ def test_real_queue_review_and_local_merge(tmp_path, monkeypatch):
     async def reply(self, messages, **kwargs):
         last = messages[-1]
         if last.content.startswith("独立审查"):
-            answer = AIMessage(content="PASS\ntests are adequate")
+            answer = AIMessage(
+                content='{"verdict":"PASS","summary":"tests are adequate","findings":[]}',
+                response_metadata={"finish_reason": "stop"},
+            )
         elif last.type == "human":
             answer = AIMessage(
                 content="",

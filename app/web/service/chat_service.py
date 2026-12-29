@@ -128,11 +128,14 @@ class ChatService:
         finally:
             try:
                 if self.runs is not None:
-                    await self.runs.save(turn)
-                    if self.center:
-                        await self.center.finish(turn)
+                    try:
+                        await self.runs.save(turn)
+                    except Exception:
+                        logger.exception("记录运行指标失败 thread=%s", thread_id)
+                if self.center:
+                    await self.center.finish(turn)
             except Exception:
-                logger.exception("记录运行指标失败 thread=%s", thread_id)
+                logger.exception("任务终态保存失败 thread=%s", thread_id)
             finally:
                 self.active.pop(thread_id, None)
 
