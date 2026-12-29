@@ -1,10 +1,14 @@
 """随包和本地只读目录。已批准版本按内容指纹固定。"""
 
+import asyncio
+import hashlib
 import logging
 import os
+import sys
 from pathlib import Path
 
 from app.common.exceptions import InvalidInput
+from app.plugins import catalog_remote
 from app.plugins.sdk import LookupPackage
 
 
@@ -39,16 +43,38 @@ class Catalog:
         self.store = ctx.get("runs")
         self.installed = {}
         self.items = {}
+        self.remote = {}
         for item in packages():
             self.items.setdefault(item.name, item)
+
+    async def fetch(self):
+        url = os.getenv("R_AGENT_CATALOG_URL")
+        digest = os.getenv("R_AGENT_CATALOG_SHA256", "").lower()
+        if not url or getattr(sys, "frozen", False):
+            return
+        try:
+            async with asyncio.timeout(10):
+                host, items = await asyncio.to_thread(catalog_remote.download, url, digest)
+            for item in items:
+                if item.name not in self.items:
+                    self.items[item.name] = item
+                    self.remote[item.name] = host
+        except Exception as exc:
+            logging.getLogger(__name__).warning("远程目录不可用 (%s)", type(exc).__name__)
+
+    def revision(self, item):
+        if item.name not in self.remote:
+            return item.revision
+        source = self.remote[item.name] + "|" + item.revision
+        return hashlib.sha256(source.encode()).hexdigest()
 
     def rows(self):
         return [
             dict(
                 name=p.title,
-                source="本地市场",
+                source=self.remote.get(p.name, "本地市场"),
                 catalog=p.name,
-                revision=p.revision,
+                revision=self.revision(p),
                 state="ACTIVE" if p.name in self.installed else "未安装",
                 reason=f"{p.name} {p.version} · 只读包内条目",
             )
@@ -56,7 +82,7 @@ class Catalog:
         ]
 
     def register(self, item):
-        tool = item.build()
+        tool = catalog_remote.build(item) if item.name in self.remote else item.build()
         if self.ctx.tools.get(tool.name):
             raise InvalidInput("已有同名工具")
         self.installed[item.name] = self.ctx.tools.register(tool)
@@ -69,12 +95,12 @@ class Catalog:
             rows = await self.store.db.execute_fetchall("SELECT name,revision FROM lookup_installs")
         for name, revision in rows:
             item = self.items.get(name)
-            if item and item.revision == revision:
+            if item and self.revision(item) == revision:
                 self.register(item)
 
     async def change(self, name, revision, install):
         item = self.items.get(name)
-        if not item or item.revision != revision:
+        if not item or self.revision(item) != revision:
             raise InvalidInput("包已变化或不存在，请刷新")
         if install == (name in self.installed):
             return
@@ -99,6 +125,7 @@ class Catalog:
 
 async def apply(ctx):
     catalog = Catalog(ctx)
+    await catalog.fetch()
     await catalog.restore()
     ctx.provide("lookup_catalog", catalog)
 

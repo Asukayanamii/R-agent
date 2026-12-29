@@ -55,3 +55,68 @@ async def test_local_catalog(tmp_path, monkeypatch):
     finally:
         await ctx.fiber.dispose()
         await db.db.close()
+
+
+async def test_remote_package(tmp_path, monkeypatch):
+    import hashlib
+    import io
+
+    from app.plugins import catalog_remote as remote
+
+    pytest.importorskip("app.plugins.presets.catalog")
+    data = b'[{"api":"lookup:v1","name":"reference","version":"1.0.0","title":"Docs","permission":"read:entries","entries":{"k":"hello"}}]'
+    digest = hashlib.sha256(data).hexdigest()
+    url = "https://example.invalid/manifest.json"
+
+    class Response(io.BytesIO):
+        status = 200
+
+        def getheader(self, key, default):
+            return default
+
+    class Connection:
+        def __init__(self, host, port, timeout):
+            assert host == "example.invalid"
+
+        def request(self, method, path, headers):
+            assert method == "GET" and path == "/manifest.json"
+
+        def getresponse(self):
+            return Response(data)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(remote.http.client, "HTTPSConnection", Connection)
+    for source, pin in [
+        (url, "0" * 64),
+        (url.replace("https", "http"), digest),
+        (url + "?test", digest),
+    ]:
+        with pytest.raises(ValueError):
+            remote.download(source, pin)
+    monkeypatch.setenv("R_AGENT_CATALOG_DIR", str(tmp_path))
+    monkeypatch.setenv("R_AGENT_CATALOG_URL", url)
+    monkeypatch.setenv("R_AGENT_CATALOG_SHA256", digest)
+    monkeypatch.setenv("R_AGENT_DISABLE_PRESETS", "")
+    ctx = Context()
+    db = Runs(":memory:")
+    await db.open()
+    try:
+        ctx.provide("runs", db)
+        await ctx.plugin(toolbox.plugin)
+        await preset_loader.install(ctx)
+        manager = ctx.get("preset_manager")
+        row = next(r for r in manager.rows() if r.get("catalog") == "reference")
+        assert row["source"] == "example.invalid" and not ctx.tools.get("catalog_reference")
+        await manager.package("reference", row["revision"], True)
+        lookup = ctx.tools.get("catalog_reference")
+        assert await lookup.ainvoke({"key": "k"}) == "hello"
+        assert await lookup.ainvoke({"key": "../x"}) == "无匹配条目"
+        monkeypatch.setenv("R_AGENT_CATALOG_SHA256", "0" * 64)
+        await manager.change("catalog", "reload")
+        assert not ctx.tools.get("catalog_reference")
+        assert any(r.get("catalog") == "release_checklist" for r in manager.rows())
+    finally:
+        await ctx.fiber.dispose()
+        await db.db.close()

@@ -2623,8 +2623,8 @@ function pluginRow(row) {
     button.disabled = pluginBusy;
     button.onclick = async () => {
       const ok = await confirmDialog({
-        title: label + "本地查询包",
-        bodyHtml: escapeHtml(row.reason) + "<br>工具对全部工作区可用。查询结果可能进入模型请求，请确认来源可信。",
+        title: label + "查询包",
+        bodyHtml: escapeHtml(row.source + " · " + row.reason + " · " + row.revision.slice(0,12)) + "<br>工具对全部工作区可用。查询结果可能进入模型请求，请确认来源可信。",
         okText: label
       });
       if (ok) pluginAction("/plugins/catalog", {name:row.catalog, revision:row.revision, install, confirm:true, workspace:pluginWs});
