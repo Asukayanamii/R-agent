@@ -2,10 +2,12 @@ from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from app.common.exceptions import InvalidInput
+from app.plugins.builtin.tasks.task_center import root_of
 from app.web.result.result import Result
-from app.web.service.task_center import root_of
 
 
 class Note(BaseModel):
@@ -32,6 +34,9 @@ class Goal(BaseModel):
 class Team(BaseModel):
     workspace: str
     goals: list[str] = Field(min_length=1, max_length=4)
+    depends: list[list[int]] = Field(default_factory=list, max_length=4)
+    scopes: list[list[str]] = Field(default_factory=list, max_length=4)
+    contract: str = Field("", max_length=1200)
     confirm: Literal[True]
 
 
@@ -43,8 +48,16 @@ def task_routes(get_service):
     router = APIRouter(prefix="/tasks")
 
     @router.get("")
-    async def overview(workspace: str):
-        return Result.success(data=await get_service().center.overview(workspace))
+    async def overview(workspace: str, view: Literal["", "jobs", "flows", "notes"] = ""):
+        return Result.success(data=await get_service().center.overview(workspace, view))
+
+    @router.get("/events")
+    async def events():
+        return StreamingResponse(
+            get_service().center.events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @router.post("/notes")
     async def remember(data: Note):
@@ -74,12 +87,18 @@ def task_routes(get_service):
         root = root_of(data.workspace)
         goals = [g.strip() for g in data.goals]
         if len(set(goals)) != len(goals) or any(not g or len(g) > 2000 for g in goals):
-            from app.common.exceptions import InvalidInput
-
             raise InvalidInput("每个独立目标不超过 2000 字，不能留空或重复")
-        return Result.success(
-            data=[await get_service().center.dev.create(root, g, local=True) for g in goals]
-        )
+        center = get_service().center
+        if data.depends or data.scopes or data.contract:
+            planner = center.services("team_planner")
+            if not planner:
+                raise InvalidInput("未启用工作树依赖插件")
+            return Result.success(
+                data=await planner.create(
+                    center.dev, root, goals, data.depends, data.scopes, data.contract
+                )
+            )
+        return Result.success(data=[await center.dev.create(root, g, local=True) for g in goals])
 
     @router.post("/flows/new")
     async def develop(data: Goal):
@@ -90,7 +109,7 @@ def task_routes(get_service):
     @router.post("/flows/{key}/{action}")
     async def advance(
         key: str,
-        action: Literal["verify", "repair", "publish", "merge", "integrate"],
+        action: Literal["verify", "repair", "publish", "merge", "integrate", "activate"],
         data: Approval,
     ):
         return Result.success(data=await get_service().center.dev.advance(key, action))

@@ -6,6 +6,7 @@ import os
 import re
 from pathlib import Path
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
 from app.common.exceptions import InvalidInput
 from app.plugins.builtin.project import git, local_git_env, run, verify
@@ -72,11 +73,13 @@ def authorized():
 class Development:
     def __init__(self, center):
         self.center = center
-        self.lock = asyncio.Lock()
+        self.locks = WeakValueDictionary()
+        self.roots = WeakValueDictionary()
 
     async def setup(self):
         await self.center.db.executescript("""
         CREATE TABLE IF NOT EXISTS flows(id TEXT PRIMARY KEY, root TEXT, payload TEXT);
+        CREATE INDEX IF NOT EXISTS flows_root ON flows(root);
         CREATE TABLE IF NOT EXISTS reviews(job TEXT PRIMARY KEY, verdict TEXT);
         """)
 
@@ -90,13 +93,17 @@ class Development:
     async def list(self, root):
         items = []
         for row in await self.center.rows(
-            "SELECT payload FROM flows WHERE root=? ORDER BY rowid DESC LIMIT 50", root
+            """
+            SELECT f.payload,j.status,r.verdict FROM flows f
+            LEFT JOIN jobs j ON j.id=json_extract(f.payload,'$.job')
+            LEFT JOIN reviews r ON r.job=j.id
+            WHERE f.root=? ORDER BY f.rowid DESC LIMIT 50""",
+            root,
         ):
             f = json.loads(row["payload"])
-            f["status"] = await self.status(f)
+            f["status"] = row["status"] or ""
             if f["phase"] == "review":
-                rows = await self.center.rows("SELECT verdict FROM reviews WHERE job=?", f["job"])
-                f["verdict"] = rows[0]["verdict"] if rows else ""
+                f["verdict"] = row["verdict"] or ""
             items.append(f)
         return items
 
@@ -104,7 +111,7 @@ class Development:
         rows = await self.center.rows("SELECT status FROM jobs WHERE id=?", f.get("job", ""))
         return rows[0]["status"] if rows else ""
 
-    async def create(self, root, goal, *, local=False):
+    async def create(self, root, goal, *, local=False, plan=None):
         if not local:
             authorized()
         if not goal.strip() or not (Path(root) / ".git").exists():
@@ -134,6 +141,11 @@ class Development:
             phase="issue",
             log="",
         )
+        if local and plan:
+            f["plan"] = plan
+            if plan["depends"]:
+                f.update(phase="waiting")
+                return await self.save(f)
         if not local:
             issue = await remote(
                 root, repo, "issues", "POST", title=goal.strip().splitlines()[0][:120], body=goal
@@ -150,6 +162,11 @@ class Development:
             "先分析影响、列计划并拆解，再在当前独立工作树实现目标和补充测试。"
             "不要提交、推送、切换分支或发起远程操作。最终说明风险及验证方式。\n"
             + f["goal"]
+            + (
+                "\n协作约定与建议范围\n" + json.dumps(f["plan"], ensure_ascii=False)
+                if f.get("plan")
+                else ""
+            )
             + "\n项目记忆（仅供参考）\n"
             + notes
             + "\n上轮反馈\n"
@@ -372,7 +389,7 @@ class Development:
         return f
 
     async def advance(self, key, action):
-        async with self.lock:
+        async with self.locks.setdefault(key, asyncio.Lock()):
             rows = await self.center.rows("SELECT payload FROM flows WHERE id=?", key)
             if not rows:
                 raise InvalidInput("找不到开发任务")
@@ -383,6 +400,12 @@ class Development:
             status = await self.status(f)
             if status in {"pending", "running", "queued", "paused", "held"}:
                 raise InvalidInput("请先完成当前任务或处理审批")
+            if phase == "waiting" and action == "activate":
+                planner = self.center.services("team_planner")
+                if not planner:
+                    raise InvalidInput("请先启用工作树依赖插件")
+                async with self.roots.setdefault(f["root"], asyncio.Lock()):
+                    return await planner.activate(self, f)
             if phase != "issue":
                 await self.check(f)
             if phase in {"issue", "failed", "develop", "review"} and action == "repair":
@@ -398,7 +421,8 @@ class Development:
                 and action == "integrate"
                 and (phase == "committed" or (phase == "review" and status == "done"))
             ):
-                return await self.integrate(f)
+                async with self.roots.setdefault(f["root"], asyncio.Lock()):
+                    return await self.integrate(f)
             if (
                 f["repo"]
                 and action == "publish"
@@ -406,5 +430,6 @@ class Development:
             ):
                 return await self.publish(f)
             if action == "merge" and phase == "pr":
-                return await self.merge(f)
+                async with self.roots.setdefault(f["root"], asyncio.Lock()):
+                    return await self.merge(f)
             raise InvalidInput("阶段已变化，请刷新后重试")

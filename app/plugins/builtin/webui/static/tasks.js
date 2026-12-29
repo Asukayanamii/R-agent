@@ -2,7 +2,7 @@
   const $ = id => document.getElementById(id);
   const dialog=$("tasks"), editor=$("taskComposer"), list=$("taskItems"), tabs=$("taskTabs"), error=$("taskError");
   const labels={queued:"排队中",held:"已暂停",running:"执行中",paused:"暂停中",cancelled:"已取消",interrupted:"已中断",done:"已完成",pending:"等待确认",partial:"部分完成",limited:"达到预算",error:"失败"};
-  let root, view, timer, version=0, last;
+  let root, view, events, version=0, last;
   async function api(path="",data,method) {
     const response=await fetch("/chat/tasks"+path,{method:method || (data?"POST":"GET"),
       headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
@@ -76,15 +76,14 @@
   const views={};
   async function refresh(){
     const stamp=++version;
-    clearTimeout(timer);
-    const data=await api("?"+new URLSearchParams({workspace:root}));
+    const data=await api("?"+new URLSearchParams({workspace:root,view}));
     if(stamp!==version||!dialog.open)return;
     const items=data[view]||[], key=JSON.stringify(items);
     if(key!==last) {
       last=key;list.replaceChildren(...items.map(views[view]?.draw || draw));
       if(!items.length)list.append(el("small","",view==="notes"?"还没有项目记忆。":"这里还没有记录。"));
     }
-    if(view!=="notes")timer=setTimeout(()=>refresh().catch(e=>error.textContent=e.message),3000);
+    views[view]?.configure?.(data);
   }
   async function show(name){
     view=name; last=null; error.textContent="";
@@ -94,9 +93,12 @@
   tabs.onclick=e=>{if(e.target.dataset.view)show(e.target.dataset.view).catch(e=>error.textContent=e.message);};
   $("tasksBtn").onclick=()=>{
     root=activeWorkspace()||defaultWs?.path||"";
+    events?.close();
+    events=new EventSource("/chat/tasks/events");
+    events.onmessage=()=>refresh().catch(e=>error.textContent=e.message);
     $("taskRoot").textContent=root;dialog.showModal();show("jobs").catch(e=>error.textContent=e.message);
   };
   $("tasksClose").onclick=()=>dialog.close();
-  dialog.onclose=()=>{clearTimeout(timer);version++;};
+  dialog.onclose=()=>{events?.close();version++;};
   window.taskPanel={labels,api,editor,input,area,button,row,refresh,open,views,workspace:()=>root};
 })();

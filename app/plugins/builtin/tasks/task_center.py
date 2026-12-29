@@ -26,6 +26,10 @@ def root_of(value):
 class TaskCenter:
     def __init__(self, service):
         self.service = service
+        self.services = getattr(service, "services", lambda name: None)
+        self.revision = 0
+        self.changed = asyncio.Event()
+        self.closed = False
         self.gates = {}
         self.busy_roots = {}
         self.running = {}
@@ -50,10 +54,42 @@ class TaskCenter:
 
         self.dev = Development(self)
         await self.dev.setup()
+        loop = asyncio.get_running_loop()
+
+        def notify():
+            loop.call_soon_threadsafe(self.notify)
+
+        await self.db.create_function("task_change", 0, notify)
+        for table in ("jobs", "project_notes", "flows", "reviews"):
+            for op in ("INSERT", "UPDATE", "DELETE"):
+                await self.db.execute(f"""CREATE TEMP TRIGGER changed_{table}_{op}
+                    AFTER {op} ON {table} BEGIN SELECT task_change(); END""")
         self.next_check = 0
         self.worker = asyncio.create_task(self.schedule())
 
+    def notify(self):
+        self.revision += 1
+        self.changed.set()
+        self.changed = asyncio.Event()
+
+    async def events(self):
+        seen = -1
+        while not self.closed:
+            if seen != self.revision:
+                await asyncio.sleep(0.12)
+                seen = self.revision
+                yield f"data: {seen}\n\n"
+            else:
+                try:
+                    await asyncio.wait_for(self.changed.wait(), 15)
+                except TimeoutError:
+                    yield ": ping\n\n"
+
     async def stop(self):
+        if self.closed:
+            return
+        self.closed = True
+        self.notify()
         self.worker.cancel()
         await asyncio.gather(self.worker, return_exceptions=True)
         tasks = list(self.running.values())
@@ -65,19 +101,23 @@ class TaskCenter:
     async def rows(self, query, *args):
         return [dict(r) for r in await self.db.execute_fetchall(query, args)]
 
-    async def overview(self, workspace):
+    async def overview(self, workspace, view=""):
         root = root_of(workspace)
-        return dict(
-            root=root,
-            flows=await self.dev.list(root),
-            notes=await self.rows(
+        result = {"root": root}
+        if view in ("", "flows"):
+            result["flows"] = await self.dev.list(root)
+            result["planning"] = bool(self.services("team_planner"))
+        if view in ("", "notes"):
+            result["notes"] = await self.rows(
                 "SELECT * FROM project_notes WHERE root=? ORDER BY rowid DESC", root
-            ),
-            jobs=await self.rows(
-                "SELECT * FROM jobs WHERE root=? ORDER BY status IN ('queued','held','running','paused','pending') DESC,created DESC LIMIT 100",
+            )
+        if view in ("", "jobs"):
+            columns = "id,root,substr(goal,1,500) AS goal,due,status,route,created" if view else "*"
+            result["jobs"] = await self.rows(
+                f"SELECT {columns} FROM jobs WHERE root=? ORDER BY status IN ('queued','held','running','paused','pending') DESC,created DESC LIMIT 100",
                 root,
-            ),
-        )
+            )
+        return result
 
     async def remember(self, workspace, category, body, enabled, key=""):
         root = root_of(workspace)
