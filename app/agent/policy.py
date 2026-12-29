@@ -73,6 +73,17 @@ def guard(turn, model, size, output=512):
     return ""
 
 
+class BudgetDenied(Exception):
+    """计量服务在调用前拒绝了预留。"""
+
+
+async def metered(turn, model, size, stage, invoke, output=512):
+    budget = getattr(turn, "budget", None)
+    if budget is None:
+        return await invoke()
+    return await budget.call(turn, model, size, stage, output, invoke)
+
+
 def account(turn, model, response):
     from app.agent.usage import cache_read_tokens
 

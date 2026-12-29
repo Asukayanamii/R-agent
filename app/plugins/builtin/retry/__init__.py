@@ -304,6 +304,7 @@ async def ainvoke_with_retry(
     被取消（用户点停止）**不重试**，原样抛给上层——那是用户的意思，不是失败。
     """
     settings = settings or RetrySettings()
+    emitted = False
     for attempt in range(1, settings.max_retries + 2):
         spy = _TokenSpy()
         try:
@@ -313,6 +314,10 @@ async def ainvoke_with_retry(
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            emitted = emitted or spy.seen
+            turn = current_turn.get()
+            if turn and label == "模型调用":
+                turn.can_fallback = not emitted and is_retryable(exc)
             if attempt > settings.max_retries or not is_retryable(exc):
                 raise
             if spy.seen and not stream_was_interrupted(exc):
@@ -344,6 +349,8 @@ async def ainvoke_with_retry(
             await _sleep(delay)
             if turn:
                 turn.end('retry')
+                if turn.budget:
+                    await turn.budget.retry()
 
 
 class Config(Schema):

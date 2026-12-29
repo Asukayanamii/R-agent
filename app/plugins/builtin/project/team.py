@@ -6,7 +6,7 @@ from langchain_core.tools import tool
 from langgraph.config import get_config
 
 from app.agent.compaction.policy import rough_tokens
-from app.agent.policy import account, ceiling, exhausted, guard
+from app.agent.policy import account, ceiling, exhausted, guard, metered
 from app.agent.tools.common import fail, redact_secrets, truncate_head
 from app.agent.turn import current_turn
 
@@ -57,8 +57,9 @@ def team_tool(ctx):
                 if ceiling():
                     turn.calls += 1
             try:
-                answer = await model.ainvoke(
-                    prompt, config={**config, "tags": ["review_team", role]}
+                answer = await metered(
+                    turn, model, rough_tokens(str(prompt)), "review",
+                    lambda: model.ainvoke(prompt, config={**config, "tags": ["review_team", role]})
                 )
                 if turn:
                     account(turn, model, answer)

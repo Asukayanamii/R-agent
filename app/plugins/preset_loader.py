@@ -5,7 +5,7 @@ import logging
 import os
 
 logger = logging.getLogger(__name__)
-PRESETS = ("context_manager", "team_planner")
+PRESETS = ("context_manager", "team_planner", "failover")
 
 
 async def install(ctx):

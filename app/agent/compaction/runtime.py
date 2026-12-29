@@ -30,7 +30,7 @@ from app.agent.compaction.policy import (
     trim_middle,
 )
 from app.agent.messages import text_of
-from app.agent.policy import exhausted, guard, account
+from app.agent.policy import exhausted, guard, account, metered
 from app.agent.prompts import build_system_prompt
 from app.agent.turn import current_turn
 
@@ -119,19 +119,18 @@ async def compact_once(
             if guard(turn, summary_model, rough_tokens(str(request)), settings.max_summary_tokens):
                 return {}
             turn.calls += 1
-        if retry is not None:
-            response = await retry.ainvoke(
-                summary_model,
-                request,
-                config=config,
-                thread_id=thread_id,
-                label="摘要调用",
-                tags=[TAG],
-            )
-        else:
-            response = await summary_model.ainvoke(request, config={
+        async def summarize():
+            if retry is not None:
+                return await retry.ainvoke(
+                    summary_model, request, config=config, thread_id=thread_id,
+                    label="摘要调用", tags=[TAG],
+                )
+            return await summary_model.ainvoke(request, config={
                 **(config or {}), 'tags': [*((config or {}).get('tags') or []), TAG],
             })
+
+        response = await metered(turn, summary_model, rough_tokens(str(request)),
+                                 "summary", summarize, settings.max_summary_tokens)
     except Exception as exc:
         # 压不动不是会话的错：本轮照旧发全量，退避之后再试
         note_failure(thread_id)

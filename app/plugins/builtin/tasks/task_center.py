@@ -50,10 +50,13 @@ class TaskCenter:
         CREATE TABLE IF NOT EXISTS worker_lease(job TEXT PRIMARY KEY,expires REAL);
         UPDATE jobs SET status='interrupted' WHERE status IN ('running','paused');
         """)
+        from .budget import Ledger
         from .development import Development
 
+        self.ledger = Ledger(self)
         self.dev = Development(self)
         await self.dev.setup()
+        await self.ledger.setup()
         loop = asyncio.get_running_loop()
 
         def notify():
@@ -112,6 +115,7 @@ class TaskCenter:
                 "SELECT * FROM project_notes WHERE root=? ORDER BY rowid DESC", root
             )
         if view in ("", "jobs"):
+            result["budget"]=await self.ledger.report(root)
             columns = "id,root,substr(goal,1,500) AS goal,due,status,route,created" if view else "*"
             result["jobs"] = await self.rows(
                 f"SELECT {columns} FROM jobs WHERE root=? ORDER BY status IN ('queued','held','running','paused','pending') DESC,created DESC LIMIT 100",
