@@ -2616,7 +2616,16 @@ function pluginRow(row) {
 
   const acts = el("div", "pacts");
   // 内置插件没有 file，也不在管理范围：不给动作，免得点了必然失败
-  if (PL_WHERE[row.source] && row.file) {
+  if (row.preset && !row.locked) {
+    const active = row.state === "ACTIVE";
+    for (const [label, action] of [[active ? "停用" : "启用", active ? "disable" : "enable"], ["重载", "reload"]]) {
+      const button = el("button", "", label);
+      button.disabled = pluginBusy;
+      button.title = "本次运行生效，依赖 " + (row.requires.join(", ") || "无");
+      button.onclick = () => pluginAction("/plugins/preset", {name:row.preset, action, workspace:pluginWs});
+      acts.appendChild(button);
+    }
+  } else if (PL_WHERE[row.source] && row.file) {
     const toggle = el("button", "", row.state === "已停用" || row.state === "待批准" ? "启用" : "停用");
     toggle.title = row.state === "待批准" ? "批准并启用它" : "";
     if (row.file.endsWith(".plugin.json")) {
@@ -2654,7 +2663,7 @@ function renderPlugins() {
     plList.appendChild(el("div", "pl-empty", "正在读取…"));
     return;
   }
-  if (data.enabled === false) {
+  if (data.enabled === false && !data.plugins.length) {
     plCount.textContent = "";
     plList.appendChild(
       el("div", "pl-empty", "插件库未启用（PLUGINS_ENABLED=0）：这里只有内置插件。"),

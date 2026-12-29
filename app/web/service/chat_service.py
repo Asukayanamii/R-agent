@@ -85,6 +85,9 @@ class ChatService:
         return None
 
     def _require_idle(self, thread_id):
+        manager = self.services("preset_manager")
+        if manager and manager.lock.locked():
+            raise InvalidInput("正在切换插件，请稍后再试")
         if thread_id in self.active or thread_id in self.maintenance:
             raise InvalidInput('该会话仍在运行，请稍后再试')
 
