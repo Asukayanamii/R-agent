@@ -60,6 +60,16 @@
       if(item.issue)head.append(link(base+"/issues/"+item.issue,"Issue #"+item.issue));
       if(item.pr)head.append(link(base+"/pull/"+item.pr,"PR #"+item.pr));
       card.append(head,el("p","",item.goal),el("small","",item.path));
+      const steps=["开发","验证","审查","提交",item.repo?"发布":"集成","合并"];
+      const current={waiting:-1,issue:0,develop:0,failed:1,review:2,committed:3,pr:4,merged:5}[item.phase];
+      const track=el("ol","flowTrack");
+      track.setAttribute("aria-label","开发阶段");
+      steps.forEach((label,i)=>{
+        const stage=el("li",item.phase==="merged"||i<current?"passed":i===current?"current":"",label);
+        if(i===current)stage.setAttribute("aria-current","step");
+        track.append(stage);
+      });
+      card.append(track);
       if(item.plan){
         card.append(el("small","","目标 "+item.plan.index+" · 等待 "+(item.plan.upstream.join(", ")||"无")));
         if(item.plan.overlaps.length)card.append(el("p","","与目标 "+item.plan.overlaps.join(", ")+" 的建议路径有重叠"));

@@ -23,3 +23,12 @@
 #tasks .state {font-size:12px;color:var(--link);font-weight:600;margin-right:12px}
 #taskError:not(:empty) {color:var(--text);border-left:3px solid #d97706;margin:8px 22px;padding-left:10px}
 @media(max-width:760px){.topbar {overflow-x:auto} .topbar button {white-space:nowrap;flex-shrink:0} #tasks header{padding-top:10px}}
+
+#tasks .taskActions[hidden]{display:none}
+#tasks input[type=number]{width:6em}
+#tasks details{margin:6px 0}
+#tasks summary{cursor:pointer;font-size:13px}
+#tasks .flowTrack{list-style:none;display:grid;grid-template-columns:repeat(6,1fr);gap:4px;padding:0;margin:12px 0}
+#tasks .flowTrack li{border-top:3px solid var(--border);padding-top:5px;text-align:center;font-size:12px;color:var(--text-dim)}
+#tasks .flowTrack li.passed{border-color:#30a585}
+#tasks .flowTrack li.current{color:var(--link);border-color:currentColor;font-weight:600}

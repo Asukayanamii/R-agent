@@ -47,6 +47,9 @@ class TaskCenter:
         CREATE TABLE IF NOT EXISTS jobs(
             id TEXT PRIMARY KEY,root TEXT,goal TEXT,due REAL,status TEXT,route TEXT,created REAL);
         CREATE INDEX IF NOT EXISTS jobs_due ON jobs(status,due);
+        CREATE TABLE IF NOT EXISTS job_plans(job TEXT PRIMARY KEY,step INTEGER,total INTEGER,delay INTEGER,minutes INTEGER);
+        CREATE TRIGGER IF NOT EXISTS forget_plan AFTER DELETE ON jobs
+            BEGIN DELETE FROM job_plans WHERE job=old.id; END;
         CREATE TABLE IF NOT EXISTS worker_lease(job TEXT PRIMARY KEY,expires REAL);
         UPDATE jobs SET status='interrupted' WHERE status IN ('running','paused');
         """)
@@ -122,10 +125,13 @@ class TaskCenter:
                 "SELECT * FROM project_notes WHERE root=? ORDER BY rowid DESC", root
             )
         if view in ("", "jobs"):
-            result["budget"]=await self.ledger.report(root)
-            columns = "id,root,substr(goal,1,500) AS goal,due,status,route,created" if view else "*"
+            result["scheduling"] = bool(self.services("follow_job"))
+            result["budget"] = await self.ledger.report(root)
+            columns = (
+                "id,root,substr(goal,1,500) AS goal,due,status,route,created" if view else "jobs.*"
+            )
             result["jobs"] = await self.rows(
-                f"SELECT {columns} FROM jobs WHERE root=? ORDER BY status IN ('queued','held','running','paused','pending') DESC,created DESC LIMIT 100",
+                f"SELECT {columns},p.step,p.total,p.delay,p.minutes FROM jobs LEFT JOIN job_plans p ON p.job=jobs.id WHERE root=? ORDER BY status IN ('queued','held','running','paused','pending') DESC,created DESC LIMIT 100",
                 root,
             )
         return result
@@ -156,15 +162,36 @@ class TaskCenter:
         )
         return "\n".join(f"[{n['category']}] {n['body']}" for n in notes)[:4800]
 
-    async def enqueue(self, workspace, goal, due=0, route="auto", review=False):
+    async def enqueue(
+        self,
+        workspace,
+        goal,
+        due=0,
+        route="auto",
+        review=False,
+        *,
+        step=1,
+        total=1,
+        delay=60,
+        minutes=0,
+    ):
         if not goal.strip():
             raise InvalidInput("请填写任务目标")
         key = uuid4().hex
+        root = root_of(workspace)
+        if total > 1 and not self.services("follow_job"):
+            raise InvalidInput("有限次数计划插件未启用")
+        if not (1 <= step <= total <= 30 and 1 <= delay <= 10080 and 0 <= minutes <= 1440):
+            raise InvalidInput("任务计划参数超出范围")
+        if minutes or total > 1:
+            await self.db.execute(
+                "INSERT INTO job_plans VALUES(?,?,?,?,?)", (key, step, total, delay, minutes)
+            )
         if review:
             await self.db.execute("INSERT INTO reviews VALUES(?,'')", (key,))
         await self.db.execute(
             "INSERT INTO jobs VALUES(?,?,?,?,?,?,?)",
-            (key, root_of(workspace), goal.strip(), due or time(), "queued", route, time()),
+            (key, root, goal.strip(), due or time(), "queued", route, time()),
         )
         self.wake.set()
         return key
@@ -203,10 +230,33 @@ class TaskCenter:
             await self.db.execute(
                 "UPDATE reviews SET verdict=? WHERE job=? AND verdict=''", (result, turn.thread_id)
             )
-        await self.db.execute(
-            "UPDATE jobs SET status=? WHERE id=? AND status IN ('running','paused','pending','interrupted')",
+        updated = await self.db.execute(
+            """UPDATE jobs SET status=? WHERE id=? AND (
+                status IN ('running','paused','pending') OR
+                (status='interrupted' AND NOT EXISTS (
+                    SELECT 1 FROM job_plans WHERE job=jobs.id AND total>1
+                ))
+            )""",
             (turn.status, turn.thread_id),
         )
+
+        if updated.rowcount and turn.status == "done":
+            if follow := self.services("follow_job"):
+                await follow(self, turn.thread_id)
+
+    async def bounded(self, row):
+        minutes = row.get("minutes")
+        if not minutes:
+            return await self.execute(row)
+        try:
+            async with asyncio.timeout(minutes * 60):
+                await self.execute(row)
+        except TimeoutError:
+            await self.db.execute(
+                """UPDATE jobs SET status='timeout' WHERE id=?
+                AND status IN ('interrupted','running','paused','cancelled')""",
+                (row["id"],),
+            )
 
     async def heartbeat(self):
         """单实例内核，失联任务只标记中断，避免重放已执行操作。"""
@@ -233,9 +283,12 @@ class TaskCenter:
                     await self.heartbeat()
                 if len(self.running) < 2:
                     rows = await self.rows(
-                        "SELECT * FROM jobs WHERE status='queued' AND due<=? AND root<>? ORDER BY due,created LIMIT 1",
+                        """SELECT j.*,p.minutes FROM jobs j LEFT JOIN job_plans p ON j.id=p.job
+                        WHERE status='queued' AND due<=? AND root<>? AND (coalesce(total,1)=1 OR ?)
+                        ORDER BY due,created LIMIT 1""",
                         time(),
                         next(iter(self.busy_roots.values()), ""),
+                        bool(self.services("follow_job")),
                     )
                     if rows:
                         row = rows[0]
@@ -248,7 +301,7 @@ class TaskCenter:
                             self.busy_roots[key] = row["root"]
                             gate = self.gates[key] = asyncio.Event()
                             gate.set()
-                            task = self.running[key] = asyncio.create_task(self.execute(row))
+                            task = self.running[key] = asyncio.create_task(self.bounded(row))
                             task.add_done_callback(lambda t, k=key: self.release(k))
                             continue
                 await asyncio.wait_for(self.wake.wait(), timeout=1)

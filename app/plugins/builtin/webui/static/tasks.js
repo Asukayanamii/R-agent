@@ -1,7 +1,7 @@
 (() => {
   const $ = id => document.getElementById(id);
   const dialog=$("tasks"), editor=$("taskComposer"), list=$("taskItems"), tabs=$("taskTabs"), error=$("taskError");
-  const labels={queued:"排队中",held:"已暂停",running:"执行中",paused:"暂停中",cancelled:"已取消",interrupted:"已中断",done:"已完成",pending:"等待确认",partial:"部分完成",limited:"达到预算",error:"失败"};
+  const labels={timeout:"执行超时",queued:"排队中",held:"已暂停",running:"执行中",paused:"暂停中",cancelled:"已取消",interrupted:"已中断",done:"已完成",pending:"等待确认",partial:"部分完成",limited:"达到预算",error:"失败"};
   let root, view, events, version=0, last;
   async function api(path="",data,method) {
     const response=await fetch("/chat/tasks"+path,{method:method || (data?"POST":"GET"),
@@ -36,9 +36,18 @@
       const due=input("预约执行时间","datetime-local");
       const cost=el("small");
       cost.id="taskBudget";
-      editor.append(cost,goal,row(el("small","","本地时间"),due,button("添加任务",async()=>{
-        await api("",{workspace:root,goal:goal.value,due:due.value?new Date(due.value).toISOString():null,route:$("modelRoute").value});
-        goal.value="";due.value="";await refresh();
+      const number=(label,min,max,value)=>Object.assign(input(label,"number"),{min,max,value});
+      const minutes=number("单次时限（分钟）",0,1440,0);
+      const total=number("总次数",1,30,1), delay=number("间隔分钟",1,10080,60);
+      const repeat=row(el("small","","总次数"),total,el("small","","间隔分钟"),delay);
+      repeat.id="repeatOptions";repeat.hidden=true;
+      const options=el("details");
+      options.append(el("summary","","执行限制和重复计划"),row(el("small","","单次时限（分钟，0 不限）"),minutes),repeat);
+      editor.append(cost,goal,options,row(el("small","","本地时间"),due,button("添加任务",async()=>{
+        const count=repeat.hidden?1:Number(total.value);
+        if(count>1 && !confirm("正常结束后间隔 "+delay.value+" 分钟继续，总计最多 "+count+" 次。每次都可能产生模型费用。确认？"))return;
+        await api("",{workspace:root,goal:goal.value,total:count,delay:Number(delay.value),minutes:Number(minutes.value),confirm_repeat:count>1,due:due.value?new Date(due.value).toISOString():null,route:$("modelRoute").value});
+        goal.value="";due.value="";total.value=1;minutes.value=0;await refresh();
       },"primary")),el("small","","时间留空即排队。应用运行时执行，需审批时请打开会话。暂停在下一步生效。"));
     } else if(view==="notes"){
       const body=area("记录架构、约定、已确认的决策或踩坑经验",1200);
@@ -65,6 +74,9 @@
     } else {
       const s=item.status;
       card.append(row(el("span","state",labels[s]||s),el("small","",new Date(item.due*1000).toLocaleString())),el("p","",item.goal));
+      if(item.total>1)card.append(el("small","","计划 "+item.step+" / "+item.total+" · 间隔 "+item.delay+" 分钟"+(!item.scheduling && s==="queued"?" · 请启用 schedule 插件":"")));
+      if(item.minutes)card.append(el("small","","单次时限 "+item.minutes+" 分钟"));
+      if(s==="pending")card.append(el("small","","打开会话完成审批后才能继续。"));
       const action=(title,verb)=>button(title,async()=>{
         await api("/"+item.id+"/"+verb,{});await refresh();
       });
@@ -80,6 +92,10 @@
     const stamp=++version;
     const data=await api("?"+new URLSearchParams({workspace:root,view}));
     if(stamp!==version||!dialog.open)return;
+    if(view==="jobs"){
+      $("repeatOptions").hidden=!data.scheduling;
+      for(const job of data.jobs)job.scheduling=data.scheduling;
+    }
     const items=data[view]||[], key=JSON.stringify(items);
     if(key!==last) {
       last=key;list.replaceChildren(...items.map(views[view]?.draw || draw));

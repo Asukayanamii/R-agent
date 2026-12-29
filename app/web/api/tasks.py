@@ -22,6 +22,10 @@ class Job(BaseModel):
     workspace: str
     goal: str = Field(min_length=1, max_length=16000)
     due: datetime | None = None
+    total: int = Field(1, ge=1, le=30)
+    delay: int = Field(60, ge=1, le=10080)
+    minutes: int = Field(0, ge=0, le=1440)
+    confirm_repeat: bool = False
     route: Literal["auto", "fast", "main", "deep"] = "auto"
 
 
@@ -76,9 +80,17 @@ def task_routes(get_service):
 
     @router.post("")
     async def enqueue(data: Job):
+        if data.total > 1 and not data.confirm_repeat:
+            raise InvalidInput("请确认重复执行次数与间隔")
         return Result.success(
             data=await get_service().center.enqueue(
-                data.workspace, data.goal, data.due.timestamp() if data.due else 0, data.route
+                data.workspace,
+                data.goal,
+                data.due.timestamp() if data.due else 0,
+                data.route,
+                total=data.total,
+                delay=data.delay,
+                minutes=data.minutes,
             )
         )
 

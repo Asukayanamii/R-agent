@@ -9,6 +9,7 @@ CONTRACTS = {
     "failover": Contract("model_fallback", ("__call__",)),
     "automation": Contract("flow_driver", ("configure", "state", "close")),
     "syntax": Contract("syntax_reader", ("__call__",)),
+    "schedule": Contract("follow_job", ("__call__",)),
     "catalog": Contract("lookup_catalog", ("rows", "change")),
     "knowledge": Contract(tools=("project_knowledge",)),
     "experiments": Contract("policy_trials", ("run", "outcomes", "workflows")),
