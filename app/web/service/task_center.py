@@ -43,12 +43,14 @@ class TaskCenter:
         CREATE TABLE IF NOT EXISTS jobs(
             id TEXT PRIMARY KEY,root TEXT,goal TEXT,due REAL,status TEXT,route TEXT,created REAL);
         CREATE INDEX IF NOT EXISTS jobs_due ON jobs(status,due);
+        CREATE TABLE IF NOT EXISTS worker_lease(job TEXT PRIMARY KEY,expires REAL);
         UPDATE jobs SET status='interrupted' WHERE status IN ('running','paused');
         """)
         from .development import Development
 
         self.dev = Development(self)
         await self.dev.setup()
+        self.next_check = 0
         self.worker = asyncio.create_task(self.schedule())
 
     async def stop(self):
@@ -139,23 +141,45 @@ class TaskCenter:
         raise InvalidInput("当前状态不允许此操作，请刷新后重试")
 
     async def finish(self, turn):
-        if turn.review and turn.status == "done":
-            view = await self.service.history(turn.thread_id)
-            if view.messages and view.messages[-1].role == "assistant":
-                verdict = view.messages[-1].content.strip().partition("\n")[0].strip()
-                await self.db.execute(
-                    "UPDATE reviews SET verdict=? WHERE job=? AND verdict=''",
-                    ("PASS" if verdict == "PASS" else "FIX", turn.thread_id),
-                )
+        if turn.review:
+            from .review import verdict
+
+            result = "FIX"
+            if turn.status == "done":
+                view = await self.service.history(turn.thread_id)
+                if view.messages and view.messages[-1].role == "assistant":
+                    result = verdict(view.messages[-1].content, turn.finish_reason)
+            await self.db.execute(
+                "UPDATE reviews SET verdict=? WHERE job=? AND verdict=''", (result, turn.thread_id)
+            )
         await self.db.execute(
             "UPDATE jobs SET status=? WHERE id=? AND status IN ('running','paused','pending','interrupted')",
             (turn.status, turn.thread_id),
         )
 
+    async def heartbeat(self):
+        """单实例内核，失联任务只标记中断，避免重放已执行操作。"""
+        now = time()
+        if self.running:
+            await self.db.executemany(
+                "INSERT OR REPLACE INTO worker_lease VALUES(?,?)",
+                [(key, now + 30) for key in self.running],
+            )
+        await self.db.execute(
+            """UPDATE jobs SET status='interrupted'
+            WHERE status IN ('running','paused') AND id NOT IN
+            (SELECT job FROM worker_lease WHERE expires>?)""",
+            (now,),
+        )
+        await self.db.execute("DELETE FROM worker_lease WHERE expires<=?", (now,))
+        self.next_check = now + 10
+
     async def schedule(self):
         while True:
             self.wake.clear()
             try:
+                if time() >= self.next_check:
+                    await self.heartbeat()
                 if len(self.running) < 2:
                     rows = await self.rows(
                         "SELECT * FROM jobs WHERE status='queued' AND due<=? AND root<>? ORDER BY due,created LIMIT 1",

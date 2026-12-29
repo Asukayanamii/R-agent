@@ -18,6 +18,7 @@ class Turn:
     memory: str = ""
     gate: Any = None
     review: bool = False
+    finish_reason: str = ""
     workspace: str = ""
     index_path: str = ""
     id: str = field(default_factory=lambda: uuid4().hex)
@@ -103,7 +104,10 @@ class Turn:
         elif kind == "error":
             self.status = "error"
         elif kind == "message_end":
+            self.finish_reason = data.finish_reason
             self.usage = data.usage.model_dump()
+            if self.finish_reason in {"length","content_filter"} or (self.review and self.finish_reason != "stop"):
+                self.partial = True
             if self.status == "running":
                 self.status = "limited" if self.reason else "partial" if self.partial else "done"
 
@@ -122,6 +126,7 @@ class Turn:
             route=self.route, routing=self.routing,
             task_cost=None if self.unpriced else round(self.spent,8),
             status=self.status,
+            finish_reason=self.finish_reason,
             reason=self.reason,
             graph=self.graph,
             checkpoint=self.after,

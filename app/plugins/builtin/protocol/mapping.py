@@ -226,7 +226,7 @@ async def translate_events(
     yield MessageEndEvent(
         data=MessageEndData(
             message_id=message_id or uuid4().hex[:8],
-            finish_reason=finish_reason or "stop",
+            finish_reason=finish_reason or ("unknown" if turn and turn.review else "stop"),
             usage=usage,
         )
     )
