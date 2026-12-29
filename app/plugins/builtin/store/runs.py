@@ -6,7 +6,6 @@ import logging
 
 import aiosqlite
 
-from app.agent.messages import build_history
 from app.agent.tools.common import redact_secrets
 from app.agent.tools.diff import build_diff
 from app.common.exceptions import InvalidInput
@@ -179,8 +178,7 @@ class Runs(Snapshots, Journal):
             and not turn.pending
         ):
             try:
-                view = await asyncio.to_thread(build_history, turn.final.values)
-                await self.cache_history(turn.thread_id, turn.after, view)
+                await self.warm_history(turn)
             except Exception:
                 logging.getLogger(__name__).exception("历史预热失败，读取时将重建")
 

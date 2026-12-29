@@ -30,6 +30,7 @@ class Turn:
     usage: dict = field(default_factory=dict)
     graph: str = ""
     before: str = ""
+    appended: dict[int, str] | None = field(default_factory=dict)  # 纯追加的原始位置与消息 ID
     after: str = ""
     initial: Any = None
     final: Any = None

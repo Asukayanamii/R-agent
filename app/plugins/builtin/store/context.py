@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import aiosqlite
 
+from app.agent.messages import build_history
 from app.harness.events import HistoryResponse
 
 from .cold import ColdStore, encode
@@ -32,6 +33,10 @@ CREATE TABLE IF NOT EXISTS tool_refs(
     vault TEXT,call TEXT,ref TEXT,pos INTEGER, PRIMARY KEY(vault,call)
 );
 CREATE TABLE IF NOT EXISTS history_heads(thread TEXT PRIMARY KEY, version TEXT, size INTEGER, meta TEXT);
+CREATE TABLE IF NOT EXISTS history_sources(
+    thread TEXT PRIMARY KEY REFERENCES history_heads(thread) ON DELETE CASCADE,
+    raw_size INTEGER NOT NULL, compaction TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS history_rows(
     thread TEXT,pos INTEGER,full TEXT,brief TEXT, PRIMARY KEY(thread,pos)
 );
@@ -71,14 +76,14 @@ def _changes(messages, existing):
     return changed
 
 
-def _serialize(thread, messages, changes):
+def _serialize(thread, messages, changes, offset=0):
     # executemany 在数据库工作线程逐行消费，不在事件循环堆积整份 JSON。
     for i, digest in changes:
         m = messages[i]
         brief = brief_row(m)
         yield (
             thread,
-            i,
+            i + offset,
             m.model_dump_json(),
             None if brief is m else brief.model_dump_json(),
             digest,
@@ -216,7 +221,43 @@ class Journal(ColdStore):
         async with self.projection_lock:
             return await self._write_history(thread, version, view)
 
-    async def _write_history(self, thread, version, view):
+    async def warm_history(self, turn):
+        """只为连续的纯文本追加复用投影。工具配对可能改变旧卡片，需走完整路径。"""
+        values = turn.final.values
+        messages = values.get("messages", [])
+        compaction = json.dumps(values.get("compaction") or {}, sort_keys=True, default=str)
+        source = (len(messages), compaction)
+        async with self.projection_lock:
+            if turn.before and turn.appended and len(turn.appended) < len(messages):
+                start = len(messages) - len(turn.appended)
+                tail = messages[start:]
+                if all(
+                    m.id
+                    and turn.appended.get(i) == m.id
+                    and m.type in ("human", "ai")
+                    and not getattr(m, "tool_calls", None)
+                    for i, m in enumerate(tail, start)
+                ):
+                    async with self.lock:
+                        heads = await self.db.execute_fetchall(
+                            """SELECT size,meta FROM history_heads JOIN history_sources USING(thread)
+                            WHERE thread=? AND version=? AND raw_size=? AND compaction=?""",
+                            (turn.thread_id, turn.before, len(messages) - len(tail), compaction),
+                        )
+                    if heads:
+                        offset, meta = heads[0]
+                        view = await asyncio.to_thread(build_history, {"messages": tail})
+                        changes = await asyncio.to_thread(_changes, view.messages, {})
+                        return await self._commit_projection(
+                            turn.thread_id, turn.after, view, changes, meta, source, offset
+                        )
+            view = await asyncio.to_thread(build_history, values)
+            # 没有正文的未配对调用可能挂到后续消息。
+            if not view.messages or not view.messages[-1].content:
+                source = None
+            return await self._write_history(turn.thread_id, turn.after, view, source)
+
+    async def _write_history(self, thread, version, view, source=None):
         async with self.reader() as db:
             existing = dict(
                 await db.execute_fetchall(
@@ -224,8 +265,11 @@ class Journal(ColdStore):
                 )
             )
         changes = await asyncio.to_thread(_changes, view.messages, existing)
-        size = len(view.messages)
         meta = view.compaction.model_dump_json() if view.compaction else None
+        return await self._commit_projection(thread, version, view, changes, meta, source)
+
+    async def _commit_projection(self, thread, version, view, changes, meta, source, offset=0):
+        size = offset + len(view.messages)
         async with self.lock:
             if await self.latest_checkpoint(thread) != version:
                 return
@@ -235,12 +279,16 @@ class Journal(ColdStore):
                 )
                 await self.db.executemany(
                     "INSERT OR REPLACE INTO history_rows(thread,pos,full,brief,digest) VALUES(?,?,?,?,?)",
-                    _serialize(thread, view.messages, changes),
+                    _serialize(thread, view.messages, changes, offset),
                 )
                 await self.db.execute(
                     "INSERT OR REPLACE INTO history_heads VALUES(?,?,?,?)",
                     (thread, version, size, meta),
                 )
+                if source:
+                    await self.db.execute(
+                        "INSERT OR REPLACE INTO history_sources VALUES(?,?,?)", (thread, *source)
+                    )
                 await self.db.commit()
                 return len(changes)
             except BaseException:
