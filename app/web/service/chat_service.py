@@ -397,7 +397,23 @@ class ChatService:
         from app.agent.policy import evaluate
         records = await self.runs.list(thread_id)
         enabled = await self.runs.guidance(thread_id)
-        return dict(runs=records, guidance=enabled, evaluation=evaluate(records))
+        evaluation = evaluate(records)
+        if trials := self.services("policy_trials"):
+            evaluation["outcomes"] = trials.outcomes(records)
+        return dict(runs=records, guidance=enabled, evaluation=evaluation)
+
+    async def trial(self, thread_id):
+        self._require_idle(thread_id)
+        trials = self.services("policy_trials")
+        if not trials:
+            raise InvalidInput("对照实验插件未启用")
+        self.maintenance.add(thread_id)
+        try:
+            data = await self.timeline(thread_id)
+            return await trials.run(data["evaluation"]["proposal"],
+                                    await self._scope_workspace(thread_id), self.services("budget"))
+        finally:
+            self.maintenance.discard(thread_id)
 
     async def tune(self, thread_id, enable):
         result = await self.timeline(thread_id)

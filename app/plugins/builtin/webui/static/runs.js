@@ -124,6 +124,18 @@
     if(errors.length)box.append(meta("异常线索　"+errors.join(" · ")));
     if(e.after)box.append(meta("按采用的建议分组，对照仅反映已有回合，不证明因果。"));
     box.append(el("p","", active || e.proposal || "当前没有重复调用或集中查询需要调整。"));
+    if (e.outcomes) {
+      const o=e.outcomes;
+      box.append(meta("模型重试 "+o.retries+" · 部分完成 "+o.partial+" · 已接受文件 "+o.accepted+
+        " · 撤销文件 "+o.reverted+" · 自动停用建议 "+o.rollbacks));
+      if(e.proposal)box.append(button("对照测试建议",()=>confirmAction("测试",
+        "使用主模型调用两次，只发送四个模拟案例和规则建议。可能产生费用，不执行工具。",async()=>{
+          const t=await request("/trial",{confirm:true});
+          const report=s=>s.passed+"/"+t.total+" · "+(s.tokens??"未知")+" tokens · "+ms(s.ms);
+          box.append(meta(t.model+" · "+t.version+"　默认 "+report(t.baseline)+"　建议 "+report(t.candidate)),
+            meta("只反映模拟选择题的表现，真实任务效果需另行验证。"));
+        })));
+    }
     if (active || e.proposal) box.append(button(active ? "停用本会话建议" : "本会话采用建议", async () => {
       await request("/guidance",{enable:!active});
       await refresh();
