@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+from collections import OrderedDict
 from uuid import uuid4
 
 import aiosqlite
@@ -103,6 +104,7 @@ class Journal(ColdStore):
         if "digest" not in {row[1] for row in columns}:
             await self.db.execute("ALTER TABLE history_rows ADD COLUMN digest BLOB")
         self.projection_lock = asyncio.Lock()
+        self.shard_prefixes = OrderedDict()
         await self.setup_cold()
         try:
             await self.db.executescript("""
@@ -116,6 +118,7 @@ class Journal(ColdStore):
             self.fts = False
 
     async def forget_thread(self, thread):
+        self.shard_prefixes.pop(thread, None)
         # 断开映射。复用 thread_id 也不能重新打开原会话。
         for table in ("vaults", "history_heads", "history_rows"):
             await self.db.execute(f"DELETE FROM {table} WHERE thread=?", (thread,))

@@ -132,6 +132,20 @@ def measure(turn, tools, prompt, summary, messages):
     name = os.getenv("AGENT_TOKEN_ENCODING", "").strip()
     encoding = _encoding(name)
     count = (lambda s: len(encoding.encode_ordinary(s))) if encoding else rough_tokens
+
+    def count_text(text):
+        if len(text) < 256:
+            return count(text)
+        key = (name, text)
+        cached = turn.text_counts.get(key)
+        if cached is not None:
+            return cached
+        value = count(text)
+        if turn.counted_chars + len(text) <= 1_000_000:
+            turn.text_counts[key] = value
+            turn.counted_chars += len(text)
+        return value
+
     key = (name, tuple(id(t) for t in tools))
     if key not in turn.schemas:
         total = 0
@@ -142,15 +156,16 @@ def measure(turn, tools, prompt, summary, messages):
                 schema = turn.inventory[t.name]
             total += count(json.dumps(schema, ensure_ascii=False, default=str))
         turn.schemas[key] = total
+    summary_tokens = count_text(summary)
     counts = dict(
-        system=max(0, count(prompt) - count(summary)),
-        summary=count(summary),
+        system=max(0, count_text(prompt) - summary_tokens),
+        summary=summary_tokens,
         tools=turn.schemas[key],
         messages=0,
         results=0,
     )
     for m in messages:
-        counts["results" if m.type == "tool" else "messages"] += count(text_of(m))
+        counts["results" if m.type == "tool" else "messages"] += count_text(text_of(m))
         for call in getattr(m, "tool_calls", None) or []:
             counts["messages"] += count(call.get("name", "")) + count(
                 json.dumps(call.get("args", {}), ensure_ascii=False, default=str)

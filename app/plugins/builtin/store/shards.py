@@ -21,10 +21,9 @@ def _pack(group):
     return ref, group[0].type, raw, calls
 
 
-def _groups(messages, cache):
+def _groups(messages, cache, start=0):
     groups = []
     fresh = []
-    start = 0
     while start < len(messages):
         end = start + 1
         while end < len(messages) and messages[end].type == "tool":
@@ -41,12 +40,55 @@ def _groups(messages, cache):
     return groups, fresh
 
 
+# 仅保存引用和位置，原文由 SQLite 保管。限制活跃线程数与单会话条数。
+MAX_THREADS = 12
+MAX_GROUPS = 8192
+
+
+def _prefix(turn, messages, recent):
+    if not turn.before or not turn.appended:
+        return ()
+    item = recent.get(turn.thread_id)
+    if not item or item[0] != turn.before:
+        return ()
+    groups = item[1]
+    start = len(messages) - len(turn.appended)
+    if groups[-1][2] != start or messages[start].type == "tool":
+        return ()
+    if any(
+        not messages[i].id or turn.appended.get(i) != messages[i].id
+        for i in range(start, len(messages))
+    ):
+        return ()
+    return groups
+
+
 async def capture(turn, messages):
-    groups, fresh = await asyncio.to_thread(_groups, messages, turn.shards)
+    recent = getattr(turn.journal, "shard_prefixes", {})
+    prefix = _prefix(turn, messages, recent)
+    start = prefix[-1][2] if prefix else 0
+    groups, fresh = await asyncio.to_thread(_groups, messages, turn.shards, start)
     if fresh:
         try:
             await turn.journal.append_shards(turn.thread_id, fresh)
         except BaseException:
             turn.shards.clear()
             raise
+    if prefix:
+        groups = [*prefix, *groups]
+    final = turn.final
+    if (
+        turn.after
+        and final
+        and final.values.get("messages") is messages
+        and not turn.pending
+        and not getattr(final, "interrupts", ())
+        and not getattr(final, "next", ())
+        and hasattr(recent, "move_to_end")
+    ):
+        recent.pop(turn.thread_id, None)
+        if 0 < len(groups) <= MAX_GROUPS:
+            recent[turn.thread_id] = (turn.after, tuple(groups))
+            if len(recent) > MAX_THREADS:
+                recent.popitem(last=False)
     return groups
