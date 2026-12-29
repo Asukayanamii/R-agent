@@ -112,6 +112,8 @@ class TaskCenter:
         if view in ("", "flows"):
             result["flows"] = await self.dev.list(root)
             result["planning"] = bool(self.services("team_planner"))
+            if trials := self.services("policy_trials"):
+                result["outcomes"] = await trials.workflows(self, root)
             if driver := self.services("flow_driver"):
                 for flow in result["flows"]:
                     flow["automation"] = driver.state(flow["id"])

@@ -149,6 +149,15 @@ class ExportSkillRequest(BaseModel):
     thread_id: str
 
 
+class TrialRequest(ExportSkillRequest):
+    confirm: Literal[True]
+
+
+@router.post("/runs/trial")
+async def trial(payload: TrialRequest):
+    return Result.success(data=await get_service().trial(payload.thread_id))
+
+
 @router.post('/runs/skill')
 async def export_skill(payload: ExportSkillRequest):
     return Result.success(data=await get_service().export_skill(payload.thread_id))

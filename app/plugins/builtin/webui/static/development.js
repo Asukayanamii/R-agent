@@ -7,6 +7,9 @@
   views.flows={
     configure(data){
       this.planning.hidden=!data.planning;
+      const o=data.outcomes;
+      this.stats.textContent=o?"累计 "+o.flows+" 个流程 · 验证失败 "+o.failures+" 次 · 修复 "+
+        o.repairs+" 次 · PR "+o.published+" · 已合并 "+o.merged:"";
     },
     compose(){
       const goal=area("说明开发目标和验收标准",2000);
@@ -37,7 +40,8 @@
         mapping.value=contract.value="";
         goal.value="";await refresh();
       });
-      editor.append(goal,plan,row(team,create),el("small","","本地模式每行一个独立目标，最多四项，同时开发两项。原工作区只在确认合并后更新。"),el("small","","从干净的目标分支启动。GitHub 需配置 AGENT_GITHUB=1 和 gh。发布前请在独立工作树核对实际变更。"));
+      this.stats=el("small");
+      editor.append(this.stats,goal,plan,row(team,create),el("small","","本地模式每行一个独立目标，最多四项，同时开发两项。原工作区只在确认合并后更新。"),el("small","","从干净的目标分支启动。GitHub 需配置 AGENT_GITHUB=1 和 gh。发布前请在独立工作树核对实际变更。"));
     },
     draw(item){
       const card=el("article"), actions=row(), base="https://github.com/"+item.repo;

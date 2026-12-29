@@ -157,6 +157,8 @@ class Development:
     async def develop(self, f):
         if f["phase"] == "issue":
             await command(f["root"], "worktree", "add", "-b", f["branch"], f["path"], f["start"])
+        else:
+            f["repairs"] = f.get("repairs", 0) + 1
         notes = await self.center.prompt(f["root"])
         prompt = (
             "先分析影响、列计划并拆解，再在当前独立工作树实现目标和补充测试。"
@@ -210,6 +212,7 @@ class Development:
         try:
             checks = await verify(p)
         except Exception as exc:
+            f["verification_failures"] = f.get("verification_failures", 0) + 1
             f.update(log="验证失败\n" + str(exc)[-3000:], phase="failed")
             return await self.save(f)
         await self.check(f)
