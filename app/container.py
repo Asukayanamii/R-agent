@@ -236,7 +236,7 @@ async def startup() -> None:
     # 时照旧提供服务（对外表现成"未启用"），而不是让接口 500。
     from app.web.service.plugin_admin import PluginAdmin
 
-    _provide(ctx, "plugin_admin", PluginAdmin(libraries))
+    _provide(ctx, "plugin_admin", PluginAdmin(libraries, ctx.get('preset_manager')))
 
     service = ChatService(
         runner,

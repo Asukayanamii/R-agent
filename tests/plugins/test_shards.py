@@ -97,16 +97,65 @@ async def test_optional_service(monkeypatch, disabled):
     await ctx.plugin(toolbox.plugin)
     monkeypatch.setenv("R_AGENT_DISABLE_PRESETS", disabled)
 
+    async def project(turn, messages, cut):
+        return messages, "new"
+
     def replacement(c):
-        c.provide("context_projector", "new")
+        c.provide("context_projector", project)
+        c.tools.register(SimpleNamespace(name="context_manage"))
 
     if disabled == "missing":
         monkeypatch.setattr(preset_loader, "PRESETS", ("absent",))
     if disabled == "replace":
+        import importlib
+
+        monkeypatch.setattr(preset_loader, "PRESETS", ("context_manager",))
         monkeypatch.setattr(
-            preset_loader.importlib,
+            importlib,
             "import_module",
-            lambda name: SimpleNamespace(plugin=dict(name="preset/other", apply=replacement)),
+            lambda name: SimpleNamespace(
+                plugin=dict(name="preset/other", apply=replacement, inject=["tools"])
+            ),
         )
     await preset_loader.install(ctx)
-    assert ctx.get("context_projector") == ("new" if disabled == "replace" else None)
+    assert ctx.get("context_projector") == (project if disabled == "replace" else None)
+
+
+async def test_switch_and_rollback(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.common.exceptions import InvalidInput
+    from app.kernel import Context
+    from app.plugins import preset_loader
+    from app.plugins.builtin import toolbox
+
+    ctx = Context()
+    ctx.provide("runs", object())
+    chat = SimpleNamespace(active={}, maintenance=set())
+    ctx.provide("chat", chat)
+    await ctx.plugin(toolbox.plugin)
+    monkeypatch.setenv("R_AGENT_DISABLE_PRESETS", "")
+    await preset_loader.install(ctx)
+    manager = ctx.get("preset_manager")
+    name = "context_manager"
+    try:
+        if not ctx.get("context_projector"):
+            pytest.skip("预置包缺失")
+        await manager.change(name, "disable")
+        assert ctx.get("context_projector") is None and not ctx.tools.get("context_manage")
+        await manager.change(name, "enable")
+        await manager.change(name, "reload")
+        old = ctx.get("context_projector")
+        assert old and ctx.tools.get("context_manage")
+        chat.active["x"] = True
+        with pytest.raises(InvalidInput):
+            await manager.change(name, "disable")
+        chat.active.clear()
+        monkeypatch.setattr(
+            manager, "read", lambda *a: (dict(name="invalid", apply=lambda c: None), None)
+        )
+        with pytest.raises(InvalidInput):
+            await manager.change(name, "reload")
+        assert ctx.get("context_projector") is old and ctx.tools.get("context_manage")
+    finally:
+        await ctx.fiber.dispose()

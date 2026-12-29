@@ -89,3 +89,16 @@ async def reload_plugin(body: PluginFileRequest) -> Result[dict]:
 async def remove_plugin(body: PluginFileRequest) -> Result[dict]:
     payload = await get_plugin_admin().remove(WHERE[body.where], body.workspace, body.file)
     return Result.success(data=payload)
+
+
+class PresetRequest(BaseModel):
+    name: str
+    action: Literal["enable","disable","reload"]
+    workspace: str = ""
+
+
+@router.post("/preset")
+async def preset(body: PresetRequest):
+    admin=get_plugin_admin()
+    await admin.presets.change(body.name,body.action)
+    return Result.success(data=await admin.overview(body.workspace))

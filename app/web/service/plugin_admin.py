@@ -40,7 +40,8 @@ class PluginAdmin:
     那时只有内置插件，管理面对外表现成"未启用"，而不是报错。
     """
 
-    def __init__(self, libraries: Any) -> None:
+    def __init__(self, libraries: Any, presets=None) -> None:
+        self.presets = presets
         self._libraries = libraries
 
     @property
@@ -56,8 +57,9 @@ class PluginAdmin:
         面板上会假装"这里什么都没有"（真跑里点开面板只见内置行的原因）。打开面板本身就是
         "我要看这个工作区的库"，登记它是这一层的责任。
         """
+        rows = self.presets.rows() if self.presets else []
         if not self.available:
-            return {'enabled': False, 'libraries': {}, 'plugins': []}
+            return {'enabled': False, 'libraries': {}, 'plugins': rows}
         target = workspace.strip() or None
         if target:
             try:
@@ -67,7 +69,8 @@ class PluginAdmin:
         return {
             'enabled': True,
             'libraries': self._libraries.library_dirs(target),
-            'plugins': self._libraries.inventory(target),
+            'plugins': rows + [r for r in self._libraries.inventory(target)
+                               if not rows or r.get('file') or not r.get('name','').startswith('preset/')],
         }
 
     # ---------------------------------------------------------------- 写
