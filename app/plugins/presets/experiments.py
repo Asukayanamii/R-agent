@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from statistics import median
 from time import monotonic
 
 from app.agent.compaction.policy import rough_tokens
@@ -33,10 +34,41 @@ class Experiments:
     def __init__(self, model):
         self.model = model
 
+    @staticmethod
+    def compare(report, rows):
+        """同项目、同路由，按任务取终态，重启建议后重新收集样本。"""
+        seen = {report["task_id"]}
+        before = []
+        after = [(report["status"], report["task_tokens"])]
+        for newer, key, status, advice, tokens, route, workspace in rows:
+            if key in seen or not key:
+                continue
+            seen.add(key)
+            if workspace != report["workspace"] or route != report["route"]:
+                continue
+            if status not in {"error", "limited", "done", "partial"}:
+                continue
+            if newer and advice == report["guidance"]:
+                after.append((status, tokens or 0))
+            elif not newer and not advice:
+                before.append((status, tokens or 0))
+        if min(len(before), len(after)) < 5:
+            return None
+
+        def summarize(group):
+            return dict(
+                success=sum(s == "done" for s, _ in group[:5]),
+                tokens=median(t for _, t in group[:5]),
+            )
+
+        a, b = summarize(before), summarize(after)
+        return dict(baseline=a, candidate=b, rollback=b["success"] <= a["success"] - 3)
+
     def outcomes(self, records):
         spans = [s for r in records for s in r.get("spans", ())]
         files = [f for r in records for f in r.get("files", ())]
         return dict(
+            comparison=next((r["comparison"] for r in records if r.get("comparison")), None),
             retries=sum(s.get("kind") == "retry" for s in spans),
             reverted=sum(f.get("decision") == "undo" for f in files),
             accepted=sum(f.get("decision") == "accept" for f in files),

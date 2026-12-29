@@ -128,6 +128,11 @@
       const o=e.outcomes;
       box.append(meta("模型重试 "+o.retries+" · 部分完成 "+o.partial+" · 已接受文件 "+o.accepted+
         " · 撤销文件 "+o.reverted+" · 自动停用建议 "+o.rollbacks));
+      if(o.comparison){
+        const {baseline:a,candidate:b,rollback}=o.comparison;
+        box.append(meta("最近一次同路由对照 · 各 5 个任务 · 正常结束 "+a.success+" → "+b.success+
+          " · 中位 tokens "+a.tokens+" → "+b.tokens+(rollback?" · 建议已回退":"")));
+      }
       if(e.proposal)box.append(button("对照测试建议",()=>confirmAction("测试",
         "使用主模型调用两次，只发送四个模拟案例和规则建议。可能产生费用，不执行工具。",async()=>{
           const t=await request("/trial",{confirm:true});

@@ -46,3 +46,31 @@ async def test_invalid_answer_cannot_score():
 
     with pytest.raises(InvalidInput):
         await plugin.Experiments(Model()).run("synthetic", "", None)
+
+
+async def test_real_window(tmp_path):
+    from app.agent.turn import Turn
+    from app.plugins.builtin.store.runs import Runs
+
+    trials = pytest.importorskip("app.plugins.presets.experiments").Experiments(None)
+    store = Runs(str(tmp_path / "session.db"))
+    store.services = lambda name: trials
+    await store.open()
+    try:
+        for _ in range(5):
+            await store.save(Turn("t", status="done", tokens=100))
+        await store.set_guidance("t", "rule")
+        for i, status in enumerate(["partial", "done", "error", "done", "limited"]):
+            assert await store.guidance("t") == "rule"
+            await store.save(Turn("t", task_id=str(i), status="pending", guidance="rule"))
+            await store.save(Turn("t", task_id=str(i), status=status, guidance="rule", tokens=20))
+        assert not await store.guidance("t")
+        stats = trials.outcomes(await store.list("t"))
+        assert stats["comparison"]["baseline"]["success"] == 5
+        assert stats["comparison"]["candidate"] == dict(success=2, tokens=20)
+        assert stats["rollbacks"] == 1
+        await store.set_guidance("t", "rule")
+        await store.save(Turn("t", guidance="rule", status="error"))
+        assert await store.guidance("t") == "rule"
+    finally:
+        await store.db.close()
