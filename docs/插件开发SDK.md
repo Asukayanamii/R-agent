@@ -30,3 +30,23 @@
 在开发配置中设置 `R_AGENT_PLUGIN_POLICY` 并重启生效。内置 plugin_policy 在发现器读取可执行入口前检查全局与工作区插件。未配置时默认 trusted，兼容原有授权。stdio 禁止加载第三方 Python 源文件，仍允许已信任的外部进程。isolated 同时禁止第三方 Python 和任意 stdio/MCP 命令。未知取值按 isolated 处理。普通 JSON 图声明仍可引用现有服务。策略不影响内置插件、预置插件以及应用自身的文件和命令工具。
 
 外部命令仍以当前用户身份运行，只对可信程序使用 stdio。每个来源限 128 个工具、32 个在途请求、单帧约 4 MiB。超长响应会终止对应来源，超过 8 KiB 的无请求编号通知不保留。
+
+## WebAssembly 纯计算插件
+
+源码模式可选装 `python -m pip install -r requirements-wasm.txt`。将经过核对的二进制模块放在工作区之外的独立目录，用可信来源提供的 SHA-256 固定每个文件。在本机配置中设置以下变量并重启，其中 echo 对应 echo.wasm。没有授权清单时不会注册任何 WASM 工具。
+
+```dotenv
+R_AGENT_PLUGIN_POLICY=isolated
+R_AGENT_WASM_DIR=D:/trusted-modules
+R_AGENT_WASM_ALLOW='{"echo":"替换为完整的小写十六进制摘要"}'
+```
+
+预置 wasm_tools 每次加载校验并固定模块字节。禁用插件会撤销工具和审批登记。修改配置后重启，替换模块后重新核对摘要。工具名为 wasm_echo，调用需经应用审批。UTF-8 参数和结果上限各 16 KiB，模块上限 256 KiB，最多 16 个。模块必须导出 memory 和 `run(i32) -> i32`。从地址 0 读取指定长度的输入，将输出写回地址 0 并返回长度。示例 WAT 如下。
+
+```wat
+(module
+  (memory (export "memory") 1)
+  (func (export "run") (param i32) (result i32) local.get 0))
+```
+
+每次调用在独立解释器运行，不提供宿主函数或 WASI，拒绝模块导入。限制线性内存 2 MiB、燃料 200 万、等待和执行共 5 秒、同时运行两个任务。线性内存限额不包含运行时自身的内存。此机制仅用于上述 WebAssembly 模块，不能将原生 Python、MCP 或命令行程序自动放入沙箱。
