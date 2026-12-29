@@ -65,6 +65,8 @@ class Turn:
     restored: set = field(default_factory=set)
     outputs: dict = field(default_factory=dict)
     schemas: dict = field(default_factory=dict)
+    text_counts: dict = field(default_factory=dict)
+    counted_chars: int = 0
     context_usage: list = field(default_factory=list)
     static: dict = field(default_factory=dict)
     bindings: dict = field(default_factory=dict)

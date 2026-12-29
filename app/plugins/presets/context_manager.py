@@ -1,6 +1,7 @@
 """可移除的会话引用策略。原文生命周期由存储提供方管理。"""
 
 import json
+from bisect import bisect_right
 
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
@@ -13,14 +14,29 @@ HINT = "长任务中可主动用 context_manage 列出、压缩、移除或重�
 async def project(turn, messages, cut=0):
     groups = await turn.journal.capture(turn, messages)
     goal = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].type == "human"), 0)
-    turn.protected = {
-        ref
-        for ref, start, end in groups
-        if start == 0 or start <= goal < end or end == len(messages)
-    }
     states = await turn.journal.references(turn.thread_id)
-    result = []
     turn.restored.clear()
+    if not groups:
+        turn.protected = set()
+        return [], HINT
+
+    # 无手动引用时直接截取连续尾部，切点落在工具回执上时保留完整交换。
+    def end_of(group):
+        return group[2]
+
+    goal_index = bisect_right(groups, goal, key=end_of)
+    turn.protected = {groups[i][0] for i in (0, goal_index, -1)}
+    if not states:
+        tail = min(len(groups) - 1, bisect_right(groups, cut, key=end_of))
+        if not tail:
+            return list(messages), HINT
+        result = messages[: groups[0][2]]
+        if 0 < goal_index < tail:
+            _, start, end = groups[goal_index]
+            result.extend(messages[start:end])
+        result.extend(messages[groups[tail][1] :])
+        return result, HINT
+    result = []
     for ref, start, end in groups:
         mode, summary = states.get(ref, ("auto", ""))
         if ref in turn.protected:
