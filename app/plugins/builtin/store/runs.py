@@ -8,6 +8,7 @@ import aiosqlite
 from app.agent.tools.common import redact_secrets
 from app.agent.tools.diff import build_diff
 from app.common.exceptions import InvalidInput
+
 from .snapshots import Snapshots, pack
 
 SCHEMA = """
@@ -37,6 +38,7 @@ class Runs(Snapshots):
     async def open(self):
         self.db = await aiosqlite.connect(self.path or ":memory:")
         await self.db.execute("PRAGMA busy_timeout=10000")
+        await self.db.execute("PRAGMA journal_mode=WAL")
         await self.db.execute("PRAGMA foreign_keys=ON")
         await self.db.executescript(SCHEMA)
         await self.setup_snapshots()
@@ -46,25 +48,33 @@ class Runs(Snapshots):
             return None
         rows = await self.db.execute_fetchall(
             "SELECT checkpoint_id FROM checkpoints WHERE thread_id=? AND checkpoint_ns='' "
-            "ORDER BY checkpoint_id DESC LIMIT 1", (thread_id,))
+            "ORDER BY checkpoint_id DESC LIMIT 1",
+            (thread_id,),
+        )
         return rows[0][0] if rows else None
 
     async def performance(self, thread_id):
         rows = await self.db.execute_fetchall(
-            "SELECT report FROM runs WHERE thread_id=? ORDER BY rowid DESC LIMIT 20", (thread_id,))
+            "SELECT report FROM runs WHERE thread_id=? ORDER BY rowid DESC LIMIT 20", (thread_id,)
+        )
         result = {}
         for row in rows:
-            for s in json.loads(row[0]).get("spans",[]):
+            for s in json.loads(row[0]).get("spans", []):
                 if s["kind"] == "model":
-                    result.setdefault(s["name"],[]).append((
-                        s.get("ok"), s.get("ttft_ms",s.get("duration_ms",0)),
-                        s.get("cached_tokens",0)/max(1,s.get("input_tokens",0))))
+                    result.setdefault(s["name"], []).append(
+                        (
+                            s.get("ok"),
+                            s.get("ttft_ms", s.get("duration_ms", 0)),
+                            s.get("cached_tokens", 0) / max(1, s.get("input_tokens", 0)),
+                        )
+                    )
         return result
 
     async def continuation(self, thread_id):
         async with self.lock:
             rows = await self.db.execute_fetchall(
-                "SELECT payload FROM resume_budget WHERE thread_id=?", (thread_id,))
+                "SELECT payload FROM resume_budget WHERE thread_id=?", (thread_id,)
+            )
             return json.loads(rows[0][0]) if rows else {}
 
     async def save(self, turn):
@@ -80,10 +90,14 @@ class Runs(Snapshots):
                 report["checkpoints"], report["checkpoint_bytes"] = rows[0]
             try:
                 if turn.status == "pending" and turn.after:
-                    await self.db.execute("INSERT OR REPLACE INTO resume_budget VALUES(?,?)",
-                        (turn.thread_id, json.dumps(turn.continuation())))
+                    await self.db.execute(
+                        "INSERT OR REPLACE INTO resume_budget VALUES(?,?)",
+                        (turn.thread_id, json.dumps(turn.continuation())),
+                    )
                 elif turn.status in ("done", "limited", "partial"):
-                    await self.db.execute("DELETE FROM resume_budget WHERE thread_id=?", (turn.thread_id,))
+                    await self.db.execute(
+                        "DELETE FROM resume_budget WHERE thread_id=?", (turn.thread_id,)
+                    )
                 if turn.guidance and turn.status in ("error", "limited"):
                     previous = await self.db.execute_fetchall(
                         "SELECT report FROM runs WHERE thread_id=? ORDER BY rowid DESC LIMIT 2",
@@ -106,7 +120,8 @@ class Runs(Snapshots):
                     await self.save_files(packed)
                     await self.trim(turn.thread_id)
                 await self.db.execute(
-                    "DELETE FROM runs WHERE thread_id=? AND rowid NOT IN "
+                    "DELETE FROM runs WHERE thread_id=? AND coalesce(json_extract(report,'$.pinned'),0)=0 "
+                    "AND NOT EXISTS (SELECT 1 FROM run_files f WHERE f.run_id=runs.id AND f.decision='') AND rowid NOT IN "
                     "(SELECT rowid FROM runs WHERE thread_id=? ORDER BY rowid DESC LIMIT 100)",
                     (turn.thread_id, turn.thread_id),
                 )
@@ -134,16 +149,18 @@ class Runs(Snapshots):
     async def detail(self, thread_id, key):
         async with self.lock:
             rows = await self.db.execute_fetchall(
-                "SELECT report FROM runs WHERE thread_id=? AND id=?", (thread_id, key))
+                "SELECT report FROM runs WHERE thread_id=? AND id=?", (thread_id, key)
+            )
             if not rows:
                 raise InvalidInput("找不到本轮记录")
             files = await self.db.execute_fetchall(
-                "SELECT path,decision FROM run_files WHERE run_id=?", (key,))
-        return dict(json.loads(rows[0][0]), files=[dict(path=p,decision=d) for p,d in files])
+                "SELECT path,decision FROM run_files WHERE run_id=?", (key,)
+            )
+        return dict(json.loads(rows[0][0]), files=[dict(path=p, decision=d) for p, d in files])
 
     async def diff(self, thread_id, key):
-        async with self.lock:
-            rows = await self.files(thread_id, key)
+        async with self.reader() as db:
+            rows = await self.files(thread_id, key, db)
 
         def render():
             def text(blob):
@@ -175,6 +192,16 @@ class Runs(Snapshots):
     async def _decide(self, thread_id, key, path, action, workspace):
         from app.agent.tools.changes import restore
 
+        if action in ("pin", "unpin"):
+            async with self.lock:
+                cur = await self.db.execute(
+                    "UPDATE runs SET report=json_set(report,'$.pinned',?) WHERE thread_id=? AND id=?",
+                    (int(action == "pin"), thread_id, key),
+                )
+                await self.db.commit()
+                return cur.rowcount
+        if action == "undo_task":
+            return await self._undo_task(thread_id, key, workspace)
         async with self.lock:
             record = await self.db.execute_fetchall(
                 "SELECT report FROM runs WHERE thread_id=? AND id=?", (thread_id, key)
@@ -199,6 +226,40 @@ class Runs(Snapshots):
             )
             await self.db.commit()
             return len(rows)
+
+    async def _undo_task(self, thread_id, key, workspace):
+        from app.agent.tools.changes import restore
+
+        report = await self.detail(thread_id, key)
+        if not report.get("task_id"):
+            raise InvalidInput("此记录缺少任务编号")
+        grouped = {}
+        updates = []
+        async with self.reader() as db:
+            ids = await db.execute_fetchall(
+                "SELECT id,json_extract(report,'$.workspace') FROM runs WHERE thread_id=? AND json_extract(report,'$.task_id')=? ORDER BY rowid",
+                (thread_id, report["task_id"]),
+            )
+            for run_id, root in ids:
+                if root != str(workspace):
+                    raise InvalidInput("任务工作区已变更")
+                for path, before, after, decision in await self.files(thread_id, run_id, db):
+                    if decision:
+                        raise InvalidInput("部分文件已经处理，请按回合撤销")
+                    if path in grouped and grouped[path][2] != before:
+                        raise InvalidInput("中间版本不连续，保留当前文件")
+                    original = grouped[path][1] if path in grouped else before
+                    grouped[path] = (path, original, after, "")
+                    updates.append((run_id, path))
+        if not grouped:
+            raise InvalidInput("没有待处理的变更")
+        await asyncio.to_thread(restore, workspace, list(grouped.values()))
+        async with self.lock:
+            await self.db.executemany(
+                "UPDATE run_files SET decision='undo' WHERE run_id=? AND path=?", updates
+            )
+            await self.db.commit()
+        return len(grouped)
 
     async def guidance(self, thread_id):
         async with self.lock:

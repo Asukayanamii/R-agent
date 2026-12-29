@@ -1,12 +1,16 @@
-"""对文件做固定块去重。外键和删除触发器共同管理引用生命周期。"""
+"""对文件做内容分块去重。外键和删除触发器共同管理引用生命周期。"""
 
 import asyncio
 import hashlib
 import json
 import os
+import re
 import tempfile
 import zipfile
 import zlib
+from contextlib import asynccontextmanager
+
+import aiosqlite
 
 from app.common.exceptions import InvalidInput
 
@@ -29,6 +33,23 @@ END;
 BLOCK = 65536
 
 
+def blocks(data):
+    """按内容选锚点。下限 8 KiB，上限 64 KiB，哈希只用于确定分界。"""
+    pos = 0
+    while pos < len(data):
+        end = min(len(data), pos + BLOCK)
+        for m in ANCHORS.finditer(data, pos + 8192, end):
+            cut = m.end()
+            if zlib.crc32(data[cut - 64 : cut]) & 511 == 0:
+                end = cut
+                break
+        yield data[pos:end]
+        pos = end
+
+
+ANCHORS = re.compile(rb"[\n\x00\x7f\xff]")
+
+
 def pack(turn):
     blobs, files, refs = {}, [], []
     for path, (before, after) in turn.changes.items():
@@ -39,8 +60,7 @@ def pack(turn):
             if data is None:
                 return None
             names = []
-            for i in range(0, len(data), BLOCK):
-                part = data[i : i + BLOCK]
+            for part in blocks(data):
                 name = hashlib.sha256(part).hexdigest()
                 if name not in blobs:
                     blobs[name] = zlib.compress(part, 3)
@@ -100,15 +120,27 @@ class Snapshots:
         )
         await self.db.executemany("INSERT INTO snapshot_refs VALUES(?,?,?)", list(refs))
 
-    async def files(self, thread_id, key):
-        rows = await self.db.execute_fetchall(
+    @asynccontextmanager
+    async def reader(self):
+        if not self.path or str(self.path) == ":memory:":
+            async with self.lock:
+                yield self.db
+            return
+        async with aiosqlite.connect(self.path, timeout=10) as db:
+            await db.execute("PRAGMA query_only=ON")
+            await db.execute("BEGIN")
+            yield db
+
+    async def files(self, thread_id, key, db=None):
+        db = db or self.db
+        rows = await db.execute_fetchall(
             "SELECT f.path,f.original,f.updated,f.decision,f.raw_bytes IS NOT NULL "
             "FROM run_files f JOIN runs r ON r.id=f.run_id WHERE r.thread_id=? AND f.run_id=?",
             (thread_id, key),
         )
         if not rows:
             return []
-        parts = await self.db.execute_fetchall(
+        parts = await db.execute_fetchall(
             "SELECT digest,content FROM snapshot_blocks WHERE digest IN "
             "(SELECT digest FROM snapshot_refs WHERE run_id=?)",
             (key,),
@@ -139,19 +171,23 @@ class Snapshots:
         cap = budget()
         if cap:
             while (await self._usage(thread_id))["stored"] > cap:
-                await self.db.execute(
-                    """DELETE FROM run_files WHERE run_id=(
-                    SELECT r.id FROM runs r JOIN run_files f ON f.run_id=r.id WHERE thread_id=?
+                cur = await self.db.execute(
+                    """
+                    DELETE FROM run_files WHERE rowid IN (
+                    SELECT f.rowid FROM runs r JOIN run_files f ON f.run_id=r.id
+                    WHERE thread_id=? AND f.decision!='' AND coalesce(json_extract(r.report,'$.pinned'),0)=0
                     ORDER BY r.rowid LIMIT 1)""",
                     (thread_id,),
                 )
+                if not cur.rowcount:
+                    break
 
     async def storage(self, thread_id, clear=False):
         async with self.lock:
             if clear:
                 await self.db.execute(
                     "DELETE FROM run_files WHERE decision!='' AND run_id IN "
-                    "(SELECT id FROM runs WHERE thread_id=?)",
+                    "(SELECT id FROM runs WHERE thread_id=? AND coalesce(json_extract(report,'$.pinned'),0)=0)",
                     (thread_id,),
                 )
                 await self.db.commit()
@@ -161,14 +197,14 @@ class Snapshots:
         """按轮流式构建 ZIP，文件名只用数字和固定字串。"""
         handle = tempfile.SpooledTemporaryFile(max_size=2**20)
         try:
-            async with self.lock:
-                runs = await self.db.execute_fetchall(
+            async with self.reader() as db:
+                runs = await db.execute_fetchall(
                     "SELECT id FROM runs WHERE thread_id=? ORDER BY rowid", (thread_id,)
                 )
                 with zipfile.ZipFile(handle, "w", compression=zipfile.ZIP_DEFLATED) as archive:
                     index = []
                     for (key,) in runs:
-                        for path, old, new, decision in await self.files(thread_id, key):
+                        for path, old, new, decision in await self.files(thread_id, key, db):
                             prefix = str(len(index) + 1)
                             index.append(
                                 dict(
