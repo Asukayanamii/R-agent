@@ -9,7 +9,7 @@ from pathlib import Path
 from time import perf_counter
 from types import SimpleNamespace
 
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from app.agent.turn import Turn
 from app.plugins.builtin.store.runs import Runs
@@ -25,7 +25,22 @@ async def run(count):
             )
             messages = [HumanMessage(content=str(i) + "a" * 4500, id=str(i)) for i in range(count)]
             turn = Turn("t", final=SimpleNamespace(values={"messages": messages}))
-            for version in ("a", "b"):
+            cases = {
+                "cold": [],
+                "text": [AIMessage(content="answer", id="answer")],
+                "tool": [
+                    AIMessage(
+                        content="",
+                        id="calling",
+                        tool_calls=[dict(name="read", args={}, id="read1")],
+                    ),
+                    ToolMessage(content="x" * 12000, id="receipt", tool_call_id="read1"),
+                    AIMessage(content="done", id="done"),
+                ],
+            }
+            for version, batch in cases.items():
+                turn.appended = {i: m.id for i, m in enumerate(batch, len(messages))}
+                messages.extend(batch)
                 await store.db.execute("INSERT INTO checkpoints VALUES('t','',?)", (version,))
                 await store.db.commit()
                 tracemalloc.start()
@@ -42,14 +57,12 @@ async def run(count):
                     tracemalloc.get_traced_memory()[1] // 1024,
                 )
                 tracemalloc.stop()
-                assert writes == (count if version == "a" else 1)
+                assert writes == (count if version == "cold" else 1)
                 turn.before = version
-                turn.appended = {len(messages): "answer"}
-                messages.append(AIMessage(content="answer", id="answer"))
             times = []
             for _ in range(100):
                 start = perf_counter()
-                page = await store.history_page("t", "b", 20, None, True)
+                page = await store.history_page("t", "tool", 20, None, True)
                 page.model_dump_json()
                 times.append((perf_counter() - start) * 1000)
             print(

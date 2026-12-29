@@ -51,7 +51,7 @@ async def test_projection_restart_and_interrupted_update(tmp_path):
         await store.db.close()
 
 
-async def test_graph_text_append_skips_prefix(tmp_path, monkeypatch):
+async def test_graph_append_skips_prefix(tmp_path, monkeypatch):
     from app.kernel import Context
     from app.plugins.builtin.store import context
     from benchmarks.turns import seed, setup
@@ -68,9 +68,9 @@ async def test_graph_text_append_skips_prefix(tmp_path, monkeypatch):
             return original(values)
 
         monkeypatch.setattr(context, "build_history", measure)
-        for message in ("a", "b", "tool", "c"):
+        for message in ("a", "b", "tool", "c", "tool"):
             assert "message_end" in [e.type async for e in service.stream("text", message)]
-        assert lengths == [2, 2, 8, 2]
+        assert lengths == [2, 2, 4, 2, 4]
         version = await service.runs.latest_checkpoint("text")
         page = await service.runs.history_page("text", version, 20, None, False)
         assert page.messages == (await service.history("text")).messages
@@ -94,3 +94,41 @@ def test_replacement_invalidates_append_proof():
         assert turn.appended is None
     finally:
         current_turn.reset(token)
+
+
+async def test_reused_tool_id_rebuilds_previous_cards(tmp_path):
+    from types import SimpleNamespace
+
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    from app.agent.messages import build_history
+    from app.agent.turn import Turn
+
+    store = Runs(str(tmp_path / "history.db"))
+    await store.open()
+    messages = []
+    turn = Turn("t", final=SimpleNamespace(values={"messages": messages}))
+    try:
+        await store.db.execute("CREATE TABLE checkpoints(thread_id,checkpoint_ns,checkpoint_id)")
+        for version, call in (("a", "same"), ("b", "other"), ("c", "same")):
+            batch = [
+                AIMessage(
+                    content="", id="ai" + version, tool_calls=[dict(id=call, name="read", args={})]
+                ),
+                ToolMessage(content=version, id="tool" + version, tool_call_id=call),
+                AIMessage(content="answer", id="result" + version),
+            ]
+            turn.appended = {i: m.id for i, m in enumerate(batch, len(messages))}
+            messages.extend(batch)
+            turn.after = version
+            await store.db.execute("INSERT INTO checkpoints VALUES('t','',?)", (version,))
+            await store.db.commit()
+            assert await store.warm_history(turn) == (2 if version == "c" else 1)
+            turn.before = version
+        page = await store.history_page("t", "c", 20, None, False)
+        assert page.messages == build_history(turn.final.values).messages
+        assert page.messages[0].tool_calls[0].result == "c"
+        await store.forget_thread("t")
+        assert not await store.db.execute_fetchall("SELECT * FROM history_calls")
+    finally:
+        await store.db.close()
