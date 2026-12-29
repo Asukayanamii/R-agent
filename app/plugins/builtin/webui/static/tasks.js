@@ -34,7 +34,9 @@
     if(view==="jobs"){
       const goal=area("描述要完成的任务，例如检查最近提交并列出缺少的测试");
       const due=input("预约执行时间","datetime-local");
-      editor.append(goal,row(el("small","","本地时间"),due,button("添加任务",async()=>{
+      const cost=el("small");
+      cost.id="taskBudget";
+      editor.append(cost,goal,row(el("small","","本地时间"),due,button("添加任务",async()=>{
         await api("",{workspace:root,goal:goal.value,due:due.value?new Date(due.value).toISOString():null,route:$("modelRoute").value});
         goal.value="";due.value="";await refresh();
       },"primary")),el("small","","时间留空即排队。应用运行时执行，需审批时请打开会话。暂停在下一步生效。"));
@@ -82,6 +84,11 @@
     if(key!==last) {
       last=key;list.replaceChildren(...items.map(views[view]?.draw || draw));
       if(!items.length)list.append(el("small","",view==="notes"?"还没有项目记忆。":"这里还没有记录。"));
+    }
+    if(view==="jobs" && $("taskBudget")){
+      $("taskBudget").textContent=(data.budget||[]).map(b=>
+        b.stage+" · 本月 "+b.tokens+" tokens · 今日费用 "+(b.today??"未知")+" / 本月 "+(b.month??"未知")+
+        (b.uncertain?" · "+b.uncertain+" 次未精确结算":"")).join("　");
     }
     views[view]?.configure?.(data);
   }

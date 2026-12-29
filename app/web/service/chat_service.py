@@ -92,6 +92,8 @@ class ChatService:
         self._require_idle(thread_id)
         turn = Turn(thread_id, route)
         turn.projector = self.services("context_projector")
+        turn.budget = self.services("budget")
+        turn.fallback = self.services("model_fallback")
         if hasattr(self.runs, "append_shards"):
             turn.journal = self.runs
         db = getattr(self.runs, "path", None)
@@ -452,7 +454,13 @@ class ChatService:
         self._require_idle(thread_id)
         self.maintenance.add(thread_id)
         try:
-            return await self._runner.compact(thread_id)
+            turn = Turn(thread_id, workspace=await self._scope_workspace(thread_id))
+            turn.budget = self.services("budget")
+            token = current_turn.set(turn)
+            try:
+                return await self._runner.compact(thread_id)
+            finally:
+                current_turn.reset(token)
         finally:
             self.maintenance.discard(thread_id)
 

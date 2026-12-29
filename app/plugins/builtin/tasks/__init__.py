@@ -8,6 +8,7 @@ async def apply(ctx):
     await center.start()
     ctx.cleanup(center.stop, "tasks.stop")
     ctx.provide("task_center", center)
+    ctx.provide("budget", center.ledger)
 
 
 plugin = dict(name="builtin/tasks", apply=apply, inject=["chat"])

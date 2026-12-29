@@ -24,7 +24,7 @@ from app.agent.prompts import build_system_prompt
 from app.agent.usage import cache_read_tokens
 from app.agent.turn import current_turn, wait_if_paused
 from app.agent import prompt_view
-from app.agent.policy import choose, exhausted, repeated, account, guard, model_id, window
+from app.agent.policy import BudgetDenied, metered, choose, exhausted, repeated, account, guard, model_id, window
 import os
 import asyncio
 
@@ -229,11 +229,37 @@ def make_model_node(
         }
         prompt_messages = [{"role": "system", "content": prompt}, *messages]
         started = monotonic()  # 含重试与退避：那段时间用户同样在等，算进这一轮
-        try:
+        async def request(bound):
             if retry is not None:
-                response = await retry.ainvoke(model_with_tools, prompt_messages, **call)
-            else:
-                response = await model_with_tools.ainvoke(prompt_messages, config=config)
+                return await retry.ainvoke(bound, prompt_messages, **call)
+            return await bound.ainvoke(prompt_messages, config=config)
+
+        async def run(active, bound):
+            stage = "review" if turn and turn.review else "main"
+            return await metered(turn, active, size if turn else 0, stage, lambda: request(bound))
+
+        try:
+            if turn:
+                turn.can_fallback = False
+            try:
+                response = await run(selected, model_with_tools)
+            except BudgetDenied:
+                raise
+            except Exception:
+                if not turn or not turn.fallback:
+                    raise
+                other = turn.fallback(turn, selected, {"main": model, **(routes or {})}, size)
+                if other is None:
+                    raise
+                turn.calls += 1
+                turn.routing = f"{model_id(selected)} 无输出，切换备用模型"
+                selected = other
+                turn.model_name = model_id(other)
+                turn.context_usage[-1].update(model=turn.model_name, window=window(other), route=turn.routing)
+                response = await run(other, other.bind_tools(tools) if tools else other)
+        except BudgetDenied as error:
+            turn.reason = str(error)
+            return {"messages": [AIMessage(content=turn.reason, id=uuid4().hex)]}
         except Exception as error:
             if _looks_like_rejection(error):
                 # 网关的 400 是笼统拒绝（"invalid request error"），只有形状能说明问题：

@@ -54,6 +54,9 @@ class Turn:
     tokens: int = 0
     extra_tools: list = field(default_factory=list)
     inventory: dict = field(default_factory=dict)
+    budget: Any = None
+    fallback: Any = None
+    can_fallback: bool = False
     projector: Any = None
     journal: Any = None
     shards: dict = field(default_factory=dict)
