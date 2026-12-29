@@ -85,7 +85,7 @@ async def test_two_background_slots_and_serial_roots(tmp_path):
     import asyncio
     from types import SimpleNamespace
 
-    from app.web.service.task_center import TaskCenter
+    from app.plugins.builtin.tasks.task_center import TaskCenter
 
     service = SimpleNamespace(runs=SimpleNamespace(path=":memory:"))
     center = TaskCenter(service)

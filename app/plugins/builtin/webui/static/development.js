@@ -1,10 +1,13 @@
 (() => {
   const {views,labels,api,workspace,area,editor,button,row,refresh,open}=window.taskPanel;
-  const phases={issue:"已建 Issue",develop:"开发",failed:"验证失败",review:"独立审查",committed:"已提交",pr:"等待合并",merged:"已合并"};
+  const phases={waiting:"等待依赖",issue:"已建 Issue",develop:"开发",failed:"验证失败",review:"独立审查",committed:"已提交",pr:"等待合并",merged:"已合并"};
   function link(url,text){
     const a=el("a","state",text);a.href=url;a.target="_blank";a.rel="noopener noreferrer";return a;
   }
   views.flows={
+    configure(data){
+      this.planning.hidden=!data.planning;
+    },
     compose(){
       const goal=area("说明开发目标和验收标准",2000);
       const create=button("创建 Issue 并开发",async()=>{
@@ -12,14 +15,29 @@
         await api("/flows/new",{workspace:workspace(),goal:goal.value,confirm:true});
         goal.value="";await refresh();
       },"primary");
+      const plan = this.planning = el("details");
+      plan.hidden=true;
+      const contract=area("共享接口与验收约定",1200);
+      const mapping=area("每行对应一个目标，格式为 依赖序号 | 建议路径。多项用逗号分隔，留空表示无。例 1,2 | app/api,tests",1200);
+      plan.append(el("summary","","本地协作依赖与路径"),contract,mapping);
       const team=button("本地并行开发",async()=>{
         const goals=goal.value.split("\n").map(g=>g.trim()).filter(Boolean);
         if(!goals.length || goals.length>4)throw Error("请每行填写一个目标，最多四项");
         if(!confirm("为 "+goals.length+" 个目标分别创建本地分支与工作树，并启动开发？"))return;
-        await api("/flows/team",{workspace:workspace(),goals,confirm:true});
+        const options={};
+        if(!plan.hidden && (contract.value.trim() || mapping.value.trim())){
+          options.contract=contract.value.trim();
+          const lines=mapping.value.split("\n");
+          if(lines.length>goals.length)throw Error("依赖行不能多于目标行");
+          const parse=(i,n)=>(lines[i]?.split("|")[n]||"").split(",").map(x=>x.trim()).filter(Boolean);
+          options.depends=goals.map((_,i)=>parse(i,0).map(Number));
+          options.scopes=goals.map((_,i)=>parse(i,1));
+        }
+        await api("/flows/team",{workspace:workspace(),goals,...options,confirm:true});
+        mapping.value=contract.value="";
         goal.value="";await refresh();
       });
-      editor.append(goal,row(team,create),el("small","","本地模式每行一个独立目标，最多四项，同时开发两项。原工作区只在确认合并后更新。"),el("small","","从干净的目标分支启动。GitHub 需配置 AGENT_GITHUB=1 和 gh。发布前请在独立工作树核对实际变更。"));
+      editor.append(goal,plan,row(team,create),el("small","","本地模式每行一个独立目标，最多四项，同时开发两项。原工作区只在确认合并后更新。"),el("small","","从干净的目标分支启动。GitHub 需配置 AGENT_GITHUB=1 和 gh。发布前请在独立工作树核对实际变更。"));
     },
     draw(item){
       const card=el("article"), actions=row(), base="https://github.com/"+item.repo;
@@ -29,6 +47,10 @@
       if(item.issue)head.append(link(base+"/issues/"+item.issue,"Issue #"+item.issue));
       if(item.pr)head.append(link(base+"/pull/"+item.pr,"PR #"+item.pr));
       card.append(head,el("p","",item.goal),el("small","",item.path));
+      if(item.plan){
+        card.append(el("small","","目标 "+item.plan.index+" · 等待 "+(item.plan.upstream.join(", ")||"无")));
+        if(item.plan.overlaps.length)card.append(el("p","","与目标 "+item.plan.overlaps.join(", ")+" 的建议路径有重叠"));
+      }
       if(item.log)card.append(el("p","",item.log));
       if(item.job)actions.append(button("查看会话",()=>open(item.job)));
       const act=(name,verb,warning)=>button(name,async()=>{
@@ -36,6 +58,7 @@
         await api("/flows/"+item.id+"/"+verb,{confirm:true});await refresh();
       });
       if(!["running","pending","queued","paused","held"].includes(item.status)){
+        if(item.phase==="waiting")actions.append(act("启动下游","activate","核验上游合并记录，在当前基线开始开发？"));
         if(["issue","develop","failed","review"].includes(item.phase))
           actions.append(act("继续开发","repair","将反馈交给新的开发会话？"));
         if(["develop","failed","review"].includes(item.phase))

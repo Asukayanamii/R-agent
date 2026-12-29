@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 from app.common.exceptions import InvalidInput
-from app.web.service import development as dev
-from app.web.service.task_center import TaskCenter
+from app.plugins.builtin.tasks import development as dev
+from app.plugins.builtin.tasks.task_center import TaskCenter
 
 pytestmark = pytest.mark.anyio
 
@@ -74,7 +74,7 @@ async def test_develop(tmp_path, monkeypatch):
     monkeypatch.setattr(dev, "push", push)
     monkeypatch.setattr(dev, "verify", verify)
     try:
-        from app.web.service.task_center import root_of
+        from app.plugins.builtin.tasks.task_center import root_of
 
         monkeypatch.setenv("AGENT_GITHUB", "0")
         with pytest.raises(InvalidInput):
@@ -114,7 +114,7 @@ async def test_develop(tmp_path, monkeypatch):
 async def test_parallel_branches_and_conflicts(tmp_path, monkeypatch):
     root = tmp_path / "demo"
     git = repo(root)
-    from app.web.service.task_center import root_of
+    from app.plugins.builtin.tasks.task_center import root_of
 
     center = TaskCenter(SimpleNamespace(runs=SimpleNamespace(path=":memory:")))
     await center.start()
@@ -230,3 +230,48 @@ def test_real_queue_review_and_local_merge(tmp_path, monkeypatch):
         assert result.status_code == 200, result.text
         assert result.json()["data"]["phase"] == "merged"
         assert (root / "file.py").read_text() == "x=2\n"
+
+
+async def test_team_dependencies_and_query_count(tmp_path, monkeypatch):
+    from app.plugins.builtin.tasks.task_center import root_of
+
+    module = pytest.importorskip("app.plugins.presets.team_planner")
+    with pytest.raises(InvalidInput):
+        module.prepare(2, [[2], [1]], [])
+    assert module.prepare(2, [], [["app"], ["app/x"]])[-1] == [{2}, {1}]
+    planner = module.Planner()
+    root = tmp_path / "team"
+    git = repo(root)
+    center = TaskCenter(
+        SimpleNamespace(
+            runs=SimpleNamespace(path=":memory:"),
+            services=lambda name: planner if name == "team_planner" else None,
+        )
+    )
+    await center.start()
+    center.worker.cancel()
+    await asyncio.gather(center.worker, return_exceptions=True)
+    try:
+        events = center.events()
+        first = await anext(events)
+        top, bottom = await planner.create(
+            center.dev, root_of(root), ["one", "two"], [[], [1]], [], "shared contract"
+        )
+        assert first != await asyncio.wait_for(anext(events), 2)
+        await events.aclose()
+        assert bottom["phase"] == "waiting" and not Path(bottom["path"]).exists()
+        with pytest.raises(InvalidInput, match="上游"):
+            await center.dev.advance(bottom["id"], "activate")
+        top.update(phase="merged", merged=git("rev-parse", "HEAD"))
+        await center.dev.save(top)
+        child = await center.dev.advance(bottom["id"], "activate")
+        assert child["phase"] == "develop" and Path(child["path"]).is_dir()
+        for i in range(60):
+            await center.dev.save(dict(child, id=str(i)))
+        queries = []
+        await center.db.set_trace_callback(queries.append)
+        data = await center.overview(root, "flows")
+        assert len(data["flows"]) == 50 and "jobs" not in data
+        assert len([q for q in queries if "SELECT" in q]) == 1
+    finally:
+        await center.stop()

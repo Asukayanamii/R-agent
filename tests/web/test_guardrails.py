@@ -2,8 +2,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.web.service.review import verdict
-from app.web.service.task_center import TaskCenter
+from app.plugins.builtin.tasks.review import verdict
+from app.plugins.builtin.tasks.task_center import TaskCenter
 
 
 def test_review_must_be_complete():
