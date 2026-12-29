@@ -37,6 +37,10 @@ CREATE TABLE IF NOT EXISTS history_sources(
     thread TEXT PRIMARY KEY REFERENCES history_heads(thread) ON DELETE CASCADE,
     raw_size INTEGER NOT NULL, compaction TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS history_calls(
+    thread TEXT REFERENCES history_heads(thread) ON DELETE CASCADE,
+    call TEXT NOT NULL, PRIMARY KEY(thread, call)
+);
 CREATE TABLE IF NOT EXISTS history_rows(
     thread TEXT,pos INTEGER,full TEXT,brief TEXT, PRIMARY KEY(thread,pos)
 );
@@ -122,7 +126,9 @@ class Journal(ColdStore):
                 known = {
                     row[0]
                     for row in await db.execute_fetchall(
-                        "SELECT ref FROM shards JOIN vaults USING(vault) WHERE thread=?", (thread,)
+                        """SELECT ref FROM shards WHERE vault=(SELECT vault FROM vaults WHERE thread=?)
+                        AND ref IN (SELECT value FROM json_each(?))""",
+                        (thread, json.dumps([row[0] for row in rows])),
                     )
                 }
             rows = [row for row in rows if row[0] not in known]
@@ -221,36 +227,59 @@ class Journal(ColdStore):
         async with self.projection_lock:
             return await self._write_history(thread, version, view)
 
+    async def _extension(self, turn, messages, compaction):
+        if not turn.before or not turn.appended or len(turn.appended) >= len(messages):
+            return None
+        start = len(messages) - len(turn.appended)
+        tail = messages[start:]
+        calls = set()
+        results = set()
+        for index, msg in enumerate(tail, start):
+            if not msg.id or turn.appended.get(index) != msg.id:
+                return None
+            if msg.type == "ai":
+                calls.update(call["id"] for call in msg.tool_calls)
+            elif msg.type == "tool":
+                results.add(msg.tool_call_id)
+            elif msg.type != "human":
+                return None
+        # 孤立回执可能更新旧卡片，未完成的调用也可能与后续消息配对。
+        if calls != results:
+            return None
+        async with self.lock:
+            heads = await self.db.execute_fetchall(
+                """SELECT size,meta FROM history_heads JOIN history_sources USING(thread)
+                WHERE thread=? AND version=? AND raw_size=? AND compaction=?""",
+                (turn.thread_id, turn.before, start, compaction),
+            )
+            if not heads:
+                return None
+            if calls and await self.db.execute_fetchall(
+                """SELECT 1 FROM history_calls WHERE thread=?
+                AND call IN (SELECT value FROM json_each(?)) LIMIT 1""",
+                (turn.thread_id, json.dumps(list(calls))),
+            ):
+                return None
+        return tail, *heads[0]
+
     async def warm_history(self, turn):
-        """只为连续的纯文本追加复用投影。工具配对可能改变旧卡片，需走完整路径。"""
+        """只复用连续追加的消息。未建立工具索引的旧缓存首次重建。"""
         values = turn.final.values
         messages = values.get("messages", [])
-        compaction = json.dumps(values.get("compaction") or {}, sort_keys=True, default=str)
+        compaction = json.dumps(
+            ["calls-v1", values.get("compaction") or {}], sort_keys=True, default=str
+        )
         source = (len(messages), compaction)
         async with self.projection_lock:
-            if turn.before and turn.appended and len(turn.appended) < len(messages):
-                start = len(messages) - len(turn.appended)
-                tail = messages[start:]
-                if all(
-                    m.id
-                    and turn.appended.get(i) == m.id
-                    and m.type in ("human", "ai")
-                    and not getattr(m, "tool_calls", None)
-                    for i, m in enumerate(tail, start)
-                ):
-                    async with self.lock:
-                        heads = await self.db.execute_fetchall(
-                            """SELECT size,meta FROM history_heads JOIN history_sources USING(thread)
-                            WHERE thread=? AND version=? AND raw_size=? AND compaction=?""",
-                            (turn.thread_id, turn.before, len(messages) - len(tail), compaction),
-                        )
-                    if heads:
-                        offset, meta = heads[0]
-                        view = await asyncio.to_thread(build_history, {"messages": tail})
-                        changes = await asyncio.to_thread(_changes, view.messages, {})
-                        return await self._commit_projection(
-                            turn.thread_id, turn.after, view, changes, meta, source, offset
-                        )
+            extension = await self._extension(turn, messages, compaction)
+            if extension:
+                tail, offset, meta = extension
+                view = await asyncio.to_thread(build_history, {"messages": tail})
+                if view.messages and view.messages[-1].content:
+                    changes = await asyncio.to_thread(_changes, view.messages, {})
+                    return await self._commit_projection(
+                        turn.thread_id, turn.after, view, changes, meta, source, offset
+                    )
             view = await asyncio.to_thread(build_history, values)
             # 没有正文的未配对调用可能挂到后续消息。
             if not view.messages or not view.messages[-1].content:
@@ -281,11 +310,26 @@ class Journal(ColdStore):
                     "INSERT OR REPLACE INTO history_rows(thread,pos,full,brief,digest) VALUES(?,?,?,?,?)",
                     _serialize(thread, view.messages, changes, offset),
                 )
-                await self.db.execute(
-                    "INSERT OR REPLACE INTO history_heads VALUES(?,?,?,?)",
-                    (thread, version, size, meta),
-                )
+                if offset:
+                    # 追加保留旧调用索引，完整替换会通过外键清除旧索引。
+                    await self.db.execute(
+                        "UPDATE history_heads SET version=?,size=?,meta=? WHERE thread=?",
+                        (version, size, meta, thread),
+                    )
+                else:
+                    await self.db.execute(
+                        "INSERT OR REPLACE INTO history_heads VALUES(?,?,?,?)",
+                        (thread, version, size, meta),
+                    )
                 if source:
+                    await self.db.executemany(
+                        "INSERT OR IGNORE INTO history_calls VALUES(?,?)",
+                        (
+                            (thread, call.id)
+                            for message in view.messages
+                            for call in message.tool_calls
+                        ),
+                    )
                     await self.db.execute(
                         "INSERT OR REPLACE INTO history_sources VALUES(?,?,?)", (thread, *source)
                     )

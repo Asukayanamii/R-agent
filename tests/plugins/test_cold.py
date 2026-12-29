@@ -57,3 +57,15 @@ async def test_association():
     finally:
         current_turn.reset(token)
         await db.db.close()
+
+
+async def test_incremental_shard_lookup():
+    store = Runs(":memory:")
+    await store.open()
+    try:
+        await store.append_shards("t", [(str(i), "ai", "old", []) for i in range(1100)])
+        await store.append_shards("t", [("1", "ai", "overwritten", []), ("1100", "ai", "new", [])])
+        assert await store.read_shard("t", "1") == "old"
+        assert await store.read_shard("t", "1100") == "new"
+    finally:
+        await store.db.close()

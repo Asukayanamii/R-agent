@@ -73,7 +73,8 @@ class MessageChannel(DeltaChannel):
         changed = super().update(values)
         if track:
             simple = all(
-                isinstance(batch, list) and all(type(m) in (HumanMessage, AIMessage) for m in batch)
+                isinstance(batch, list)
+                and all(type(m) in (HumanMessage, AIMessage, ToolMessage) for m in batch)
                 for batch in values
             )
             if simple and changed and len(self.get()) == previous + sum(map(len, values)):
