@@ -63,8 +63,12 @@ async def summarize(texts):
     return rows, {k: usage[k] for k in ("input_tokens", "output_tokens")}
 
 
-async def measure(live=False):
+async def measure(live=False, vectors=False):
     db = Runs(":memory:")
+    if vectors:
+        from app.plugins.presets.memory_vectors import Vectors
+
+        db.services = lambda name: Vectors() if name == "memory_vectors" else None
     await db.open()
     turn = Turn("sample", journal=db)
     token = current_turn.set(turn)
@@ -109,11 +113,11 @@ async def measure(live=False):
         await db.db.close()
 
 
-async def main(live):
+async def main(live, vectors):
     logging.disable(logging.CRITICAL)
     try:
         async with asyncio.timeout(120):
-            data = await measure(live)
+            data = await measure(live, vectors)
         print(json.dumps(data))
         return int(
             data["exact_reads"] != data["samples"]
@@ -127,4 +131,6 @@ async def main(live):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", action="store_true")
-    raise SystemExit(asyncio.run(main(parser.parse_args().live)))
+    parser.add_argument("--vectors", action="store_true")
+    args = parser.parse_args()
+    raise SystemExit(asyncio.run(main(args.live, args.vectors)))
