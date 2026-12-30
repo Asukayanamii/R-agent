@@ -4,7 +4,7 @@ import ast
 import json
 import re
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -180,6 +180,14 @@ def source_paths(root):
 
 
 _locks = [Lock() for _ in range(32)]
+
+
+@contextmanager
+def source_entries(root, db_path, stats):
+    """在同一把工作区锁内消费全量索引，提前停止也会关闭游标。"""
+    with _locks[hash(root) % len(_locks)]:
+        with closing(indexed(root, source_paths(root), "", db_path, stats)) as rows:
+            yield rows
 
 
 def explore(root, symbol="", limit=25, db_path=None):
