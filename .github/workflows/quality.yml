@@ -1,0 +1,29 @@
+name: quality
+on:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "27 2 * * 1"
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'windows-latest' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: '3.13'
+          enable-cache: true
+          cache-dependency-glob: "requirements*.txt"
+      - run: uv venv
+      - run: uv pip install -r requirements-dev.txt -r requirements-syntax.txt -r requirements-wasm.txt ruff
+      - run: uv run --no-project ruff check --select E9,F63,F7,F82 app tests benchmarks
+      - if: github.event_name == 'pull_request'
+        run: uv run --no-project python -m pytest -q tests/plugins/test_runs_api.py tests/plugins/test_pipeline.py tests/plugins/test_shards.py
+      - if: github.event_name != 'pull_request'
+        run: uv run --no-project python -m pytest -q
+      - run: uv run --no-project python -m benchmarks.pipeline --count 400 --samples 5 --max-p95 1500
