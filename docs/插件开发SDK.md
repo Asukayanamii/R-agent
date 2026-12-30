@@ -50,3 +50,7 @@ R_AGENT_WASM_ALLOW='{"echo":"替换为完整的小写十六进制摘要"}'
 ```
 
 每次调用在独立解释器运行，不提供宿主函数或 WASI，拒绝模块导入。限制线性内存 2 MiB、燃料 200 万、等待和执行共 5 秒、同时运行两个任务。线性内存限额不包含运行时自身的内存。此机制仅用于上述 WebAssembly 模块，不能将原生 Python、MCP 或命令行程序自动放入沙箱。
+
+### 进程和并发配额
+
+内置 plugin_policy 按应用实例共享计数。R_AGENT_PLUGIN_PEERS 默认 16 个常驻 stdio/MCP 连接，R_AGENT_PLUGIN_TIMEOUT 将单次协议请求超时限制在默认 120 秒以内。R_AGENT_PLUGIN_CALLS 默认 16 个并发工具调用，R_AGENT_PLUGIN_SOURCE_CALLS 默认同来源 4 个。两项并发限制覆盖 stdio/MCP、WASM 工具和远程市场查询，达到上限立即拒绝，插件清单显示本次运行累计拒绝次数。配置修改后重启生效。原有审批与 WASM 限制继续生效。配额只限制宿主调度，不限制任意原生程序的 CPU、内存或派生进程。

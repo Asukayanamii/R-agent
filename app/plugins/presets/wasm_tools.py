@@ -14,6 +14,7 @@ from pathlib import Path
 from langchain_core.tools import StructuredTool, ToolException
 
 from app.common.exceptions import InvalidInput
+from app.plugins.builtin.plugin_policy import Quotas, policy
 
 WORKER = Path(__file__).resolve().parents[1] / "wasm_worker.py"
 
@@ -50,7 +51,8 @@ def configured_modules():
 
 
 class Runtime:
-    def __init__(self):
+    def __init__(self, quotas=None):
+        self.quotas = quotas or Quotas()
         self.slots = asyncio.Semaphore(2)
 
     async def execute(self, code, text):
@@ -90,7 +92,8 @@ class Runtime:
 
     def tool(self, name, code):
         async def invoke(text: str) -> str:
-            return await self.execute(code, text)
+            with self.quotas.lease("wasm:" + name):
+                return await self.execute(code, text)
 
         return StructuredTool.from_function(
             name="wasm_" + name,
@@ -101,7 +104,7 @@ class Runtime:
 
 
 def apply(ctx):
-    runtime = Runtime()
+    runtime = Runtime(policy(ctx).quotas)
     modules = configured_modules()
     approvals = ctx.get("approvals")
     if modules and not approvals:

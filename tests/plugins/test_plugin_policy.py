@@ -75,3 +75,38 @@ async def test_large_response_terminates_peer(monkeypatch):
     finally:
         await peer.aclose()
     assert peer.exit_code() is not None
+
+
+def test_shared_quotas(monkeypatch):
+    from langchain_core.tools import ToolException
+
+    monkeypatch.setenv("R_AGENT_PLUGIN_PEERS", "1")
+    monkeypatch.setenv("R_AGENT_PLUGIN_CALLS", "2")
+    monkeypatch.setenv("R_AGENT_PLUGIN_SOURCE_CALLS", "1")
+    q = plugin_policy.configured().quotas
+    release = q.reserve()
+    with pytest.raises(StructureError):
+        q.reserve()
+    release()
+    release()
+    with q.lease("stdio:x"):
+        with pytest.raises(ToolException), q.lease("stdio:x"):
+            pytest.fail()
+        with q.lease("wasm:x"):
+            with pytest.raises(ToolException), q.lease("catalog:x"):
+                pytest.fail()
+    assert q.snapshot()["rejected"] == dict(process=1, source=1, **{"global": 1})
+    assert not q.calls and q.peers == 0
+
+
+@pytest.mark.anyio
+async def test_wasm_shares_slots(monkeypatch):
+    from langchain_core.tools import ToolException
+
+    wasm = pytest.importorskip("app.plugins.presets.wasm_tools")
+    monkeypatch.setenv("R_AGENT_PLUGIN_CALLS", "1")
+    q = plugin_policy.configured().quotas
+    with q.lease("stdio:x"):
+        with pytest.raises(ToolException, match="总并发"):
+            await wasm.Runtime(q).tool("demo", b"").ainvoke(dict(text="hello"))
+    assert not q.calls
