@@ -57,6 +57,19 @@ def task_routes(get_service):
     async def overview(workspace: str, view: Literal["", "jobs", "flows", "notes"] = ""):
         return Result.success(data=await get_service().center.overview(workspace, view))
 
+    @router.get("/operations")
+    async def operations(workspace: str):
+        ops = get_service().center.services("operations")
+        return Result.success(data=await ops.pending(root_of(workspace)) if ops else [])
+
+    @router.post("/operations/{key}")
+    async def reconcile(key: str, workspace: str, done: bool, data: Approval):
+        ops = get_service().center.services("operations")
+        if not ops:
+            raise InvalidInput("未启用操作日志")
+        await ops.resolve(root_of(workspace), key, done)
+        return Result.success(data=True)
+
     @router.get("/events")
     async def events():
         return StreamingResponse(

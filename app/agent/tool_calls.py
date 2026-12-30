@@ -145,15 +145,20 @@ async def invoke_call(
         return error_message(call["id"], f"未知工具：{call['name']}")
 
     try:
-        output = await tool.ainvoke(
-            {
-                "name": call["name"],
-                "args": call["args"],
-                "id": call["id"],
-                "type": "tool_call",
-            },
-            config=config,
-        )
+        async def invoke():
+            return await tool.ainvoke(
+                {"name": call["name"], "args": call["args"], "id": call["id"], "type": "tool_call"},
+                config=config,
+            )
+
+        services = getattr(turn.journal, "services", None) if turn else None
+        log = services("operations") if services else None
+        if log and call["name"] not in READ_ONLY:
+            step = config.get("metadata", {}).get("langgraph_step", turn.calls)
+            owner = (turn.thread_id, turn.task_id, step, call["id"])
+            output = await log.execute(turn.workspace, owner, call["name"], invoke)
+        else:
+            output = await invoke()
     except GraphBubbleUp:
         # 这句不能删，也不能挪到 except Exception 后面：GraphBubbleUp 继承 Exception，
         # interrupt() 抛的就是它。被当成工具失败的话，工具内部的沙箱授权询问会静默

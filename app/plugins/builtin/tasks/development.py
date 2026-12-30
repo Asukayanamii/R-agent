@@ -111,6 +111,12 @@ class Development:
         rows = await self.center.rows("SELECT status FROM jobs WHERE id=?", f.get("job", ""))
         return rows[0]["status"] if rows else ""
 
+    async def effect(self, f, kind, fn):
+        ops = self.center.services("operations")
+        if not ops:
+            return await fn()
+        return await ops.execute(f["root"], (f["id"], f.get("job"), f.get("sha")), kind, fn)
+
     async def create(self, root, goal, *, local=False, plan=None):
         if not local:
             authorized()
@@ -147,8 +153,17 @@ class Development:
                 f.update(phase="waiting")
                 return await self.save(f)
         if not local:
-            issue = await remote(
-                root, repo, "issues", "POST", title=goal.strip().splitlines()[0][:120], body=goal
+            issue = await self.effect(
+                f,
+                "issue",
+                lambda: remote(
+                    root,
+                    repo,
+                    "issues",
+                    "POST",
+                    title=goal.strip().splitlines()[0][:120],
+                    body=goal,
+                ),
             )
             f["issue"] = issue["number"]
         await self.save(f)
@@ -156,7 +171,13 @@ class Development:
 
     async def develop(self, f):
         if f["phase"] == "issue":
-            await command(f["root"], "worktree", "add", "-b", f["branch"], f["path"], f["start"])
+            await self.effect(
+                f,
+                "worktree",
+                lambda: command(
+                    f["root"], "worktree", "add", "-b", f["branch"], f["path"], f["start"]
+                ),
+            )
         else:
             f["repairs"] = f.get("repairs", 0) + 1
         notes = await self.center.prompt(f["root"])
@@ -248,7 +269,9 @@ class Development:
         if await self.stage(f) != f["tree"]:
             raise InvalidInput("审查后内容已改变，请重新验证")
         path = f["path"]
-        await command(path, "commit", "-m", f["goal"].splitlines()[0][:100])
+        await self.effect(
+            f, "commit", lambda: command(path, "commit", "-m", f["goal"].splitlines()[0][:100])
+        )
         sha = await command(path, "rev-parse", "HEAD")
         if await command(path, "rev-parse", "HEAD^{tree}") != f["tree"]:
             raise InvalidInput("提交树与审查结果不符")
@@ -260,22 +283,29 @@ class Development:
             await self.commit(f)
         await self.check(f)
         path, repo = f["path"], f["repo"]
-        await push(f)
+        if f.get("pushed") != f["sha"]:
+            await self.effect(f, "push", lambda: push(f))
+            f["pushed"] = f["sha"]
+            await self.save(f)
         existing = await remote(
             path, repo, f"pulls?state=open&head={repo.split('/')[0]}:{f['branch']}&base={f['base']}"
         )
         pr = (
             existing[0]
             if existing
-            else await remote(
-                path,
-                repo,
-                "pulls",
-                "POST",
-                head=f["branch"],
-                base=f["base"],
-                title=f["goal"].splitlines()[0][:120],
-                body=f"Closes #{f['issue']}\n\n本地测试和独立审查已通过。",
+            else await self.effect(
+                f,
+                "publish",
+                lambda: remote(
+                    path,
+                    repo,
+                    "pulls",
+                    "POST",
+                    head=f["branch"],
+                    base=f["base"],
+                    title=f["goal"].splitlines()[0][:120],
+                    body=f"Closes #{f['issue']}\n\n本地测试和独立审查已通过。",
+                ),
             )
         )
         f.update(pr=pr["number"], phase="pr")
@@ -307,19 +337,27 @@ class Development:
         ):
             raise InvalidInput("仍有未通过或无法核对的远端检查")
         if not f.get("commented"):
-            await remote(
-                path,
-                repo,
-                f"pulls/{number}/reviews",
-                "POST",
-                event="COMMENT",
-                commit_id=f["sha"],
-                body="已核对当前提交，本地自动验证和独立模型审查通过。",
+            await self.effect(
+                f,
+                "review",
+                lambda: remote(
+                    path,
+                    repo,
+                    f"pulls/{number}/reviews",
+                    "POST",
+                    event="COMMENT",
+                    commit_id=f["sha"],
+                    body="已核对当前提交，本地自动验证和独立模型审查通过。",
+                ),
             )
             f["commented"] = True
             await self.save(f)
-        result = await remote(
-            path, repo, f"pulls/{number}/merge", "PUT", sha=f["sha"], merge_method="merge"
+        result = await self.effect(
+            f,
+            "merge",
+            lambda: remote(
+                path, repo, f"pulls/{number}/merge", "PUT", sha=f["sha"], merge_method="merge"
+            ),
         )
         if not result.get("merged"):
             raise InvalidInput("GitHub 未合并此提交")
@@ -388,7 +426,7 @@ class Development:
             raise InvalidInput("目标分支发生变化，停止合并")
         if guard:
             await guard()
-        await command(root, "merge", "--ff-only", f["sha"])
+        await self.effect(f, "integrate", lambda: command(root, "merge", "--ff-only", f["sha"]))
         f.update(phase="merged", merged=f["sha"])
         await self.save(f)
         await self.center.remember(
