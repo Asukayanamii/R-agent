@@ -207,8 +207,10 @@ class Development:
                 raise InvalidInput("变更包含可能的私有文件，请手工核对后移除")
         return await command(path, "write-tree")
 
-    async def verify(self, f):
+    async def verify(self, f, *, expected_tree=None):
         tree = await self.stage(f)
+        if expected_tree and tree != expected_tree:
+            raise InvalidInput("接续前变更已改变，请重新核对")
         p = Path(f["path"])
         try:
             checks = await verify(p)
@@ -394,7 +396,7 @@ class Development:
         )
         return f
 
-    async def advance(self, key, action, *, validate=None, guard=None):
+    async def advance(self, key, action, *, validate=None, guard=None, job=None):
         async with self.locks.setdefault(key, asyncio.Lock()):
             rows = await self.center.rows("SELECT payload FROM flows WHERE id=?", key)
             if not rows:
@@ -416,6 +418,20 @@ class Development:
                     return await planner.activate(self, f)
             if phase != "issue":
                 await self.check(f)
+            if action == "resume":
+                driver = self.center.services("flow_driver")
+                if (
+                    not hasattr(driver, "resume")
+                    or f["repo"]
+                    or phase not in ("develop", "review")
+                    or status != "interrupted"
+                    or not job
+                    or f.get("job") != job
+                    or job in self.center.running
+                ):
+                    raise InvalidInput("请核对中断任务及自动流程插件状态")
+                async with self.roots.setdefault(f["root"], asyncio.Lock()):
+                    return await driver.resume(self, f)
             if validate and action != "integrate":
                 await validate(f)
             if phase in {"issue", "failed", "develop", "review"} and action == "repair":

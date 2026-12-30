@@ -46,6 +46,7 @@ class Team(BaseModel):
 
 
 class Approval(BaseModel):
+    job: str | None = None
     confirm: Literal[True]
 
 
@@ -145,10 +146,12 @@ def task_routes(get_service):
     @router.post("/flows/{key}/{action}")
     async def advance(
         key: str,
-        action: Literal["verify", "repair", "publish", "merge", "integrate", "activate"],
+        action: Literal["verify", "repair", "publish", "merge", "integrate", "activate", "resume"],
         data: Approval,
     ):
-        return Result.success(data=await get_service().center.dev.advance(key, action))
+        return Result.success(
+            data=await get_service().center.dev.advance(key, action, job=data.job)
+        )
 
     @router.post("/{key}/{action}")
     async def change(key: str, action: Literal["pause", "resume", "cancel"]):

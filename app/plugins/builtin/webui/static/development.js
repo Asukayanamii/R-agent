@@ -78,7 +78,7 @@
       if(item.job)actions.append(button("查看会话",()=>open(item.job)));
       const act=(name,verb,warning)=>button(name,async()=>{
         if(!confirm(warning+"\n"+item.path))return;
-        await api("/flows/"+item.id+"/"+verb,{confirm:true});await refresh();
+        await api("/flows/"+item.id+"/"+verb,{confirm:true,job:item.job});await refresh();
       });
       const auto=(mode,label)=>button(label,async()=>{
         const {root,repo,base,branch,start,job}=item;
@@ -92,6 +92,7 @@
         await api("/flows/"+item.id+"/automation",{mode,confirm:true,root,repo,base,branch,start,job,upstream});
         await refresh();
       });
+      if(item.checkpoint)card.append(el("small","","已从 "+phases[item.checkpoint.phase]+" 接续 · "+item.checkpoint.tree.slice(0,10)));
       if(item.recovery)card.append(el("small","",item.recovery.kind+" · 同类反馈 "+item.recovery.repeat+" 次 · "+item.recovery.steps));
       if(item.automation?.detail)card.append(el("p","",item.automation.detail));
       if(item.automation?.running)actions.append(auto("stop","停止自动推进"));
@@ -101,6 +102,8 @@
         else actions.append(auto("integrate","自动至本地集成"));
       }
       if(!item.automation?.running && !["running","pending","queued","paused","held"].includes(item.status)){
+        if(item.automation&&!item.repo&&item.status==="interrupted"&&["develop","review"].includes(item.phase))
+          actions.append(act("接续中断任务","resume","核验原分支及现有差异，暂存最多 20 个文件、1500 行，重跑项目测试并发送差异给新审查会话？不会自动合并。"));
         if(item.phase==="waiting")actions.append(act("启动下游","activate","核验上游合并记录，在当前基线开始开发？"));
         if(["issue","develop","failed","review"].includes(item.phase))
           actions.append(act("继续开发","repair","将反馈交给新的开发会话？"));
