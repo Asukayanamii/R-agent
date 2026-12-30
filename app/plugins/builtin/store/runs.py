@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS resume_budget (
     thread_id TEXT PRIMARY KEY, payload TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS advice_windows(thread_id TEXT PRIMARY KEY, start_row INTEGER);
+CREATE TABLE IF NOT EXISTS prior_guidance(thread_id TEXT PRIMARY KEY, advice TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS run_guidance (
     thread_id TEXT PRIMARY KEY, advice TEXT NOT NULL, enabled INTEGER NOT NULL
 );
@@ -335,8 +336,23 @@ class Runs(Snapshots, Journal):
             )
             return rows[0][0] if rows else ""
 
+    async def prior_guidance(self, thread_id):
+        async with self.lock:
+            rows = await self.db.execute_fetchall(
+                "SELECT advice FROM prior_guidance WHERE thread_id=?", (thread_id,)
+            )
+            return rows[0][0] if rows else ""
+
     async def set_guidance(self, thread_id, advice):
         async with self.lock:
+            await self.db.execute(
+                """INSERT OR REPLACE INTO prior_guidance
+                SELECT thread_id,advice FROM run_guidance WHERE thread_id=? AND enabled=1 AND advice<>?""",
+                (thread_id, advice),
+            )
+            await self.db.execute(
+                "DELETE FROM prior_guidance WHERE thread_id=? AND advice=?", (thread_id, advice)
+            )
             await self.db.execute(
                 "INSERT OR REPLACE INTO advice_windows SELECT ?,coalesce(max(rowid),0) FROM runs WHERE thread_id=?",
                 (thread_id, thread_id),
@@ -350,6 +366,7 @@ class Runs(Snapshots, Journal):
     async def delete(self, thread_id):
         async with self.lock:
             await self.forget_thread(thread_id)
+            await self.db.execute("DELETE FROM prior_guidance WHERE thread_id=?", (thread_id,))
             await self.db.execute("DELETE FROM advice_windows WHERE thread_id=?", (thread_id,))
             await self.db.execute("DELETE FROM resume_budget WHERE thread_id=?", (thread_id,))
             await self.db.execute("DELETE FROM run_guidance WHERE thread_id=?", (thread_id,))

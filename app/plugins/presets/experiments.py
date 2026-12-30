@@ -30,6 +30,43 @@ def score(content):
     return {key: answers[key] == expected for key, _, expected in CASES}
 
 
+def candidate(records):
+    """按任务终态去重，只匹配固定操作，不从日志拼接建议。"""
+    seen = set()
+    support = 0
+    for record in records:
+        task = record.get("task_id")
+        if not task or task in seen:
+            continue
+        seen.add(task)
+        if (
+            record.get("status") != "done"
+            or record.get("guidance")
+            or any(f.get("decision") == "undo" for f in record.get("files", ()))
+        ):
+            continue
+        phase = 0
+        for span in record.get("spans", ()):
+            if span.get("kind") != "tool":
+                continue
+            if span.get("ok") is not True:
+                phase = 0
+                break
+            tool = span.get("name")
+            if tool in ("read", "read_many") and phase == 0:
+                phase = 1
+            elif tool in ("edit", "edit_many", "write"):
+                phase = 2 if phase else 0
+            elif tool == "verify_changes" and phase == 2:
+                phase = 3
+        support += int(phase == 3)
+    if support >= 3:
+        return dict(
+            tasks=support,
+            advice="修改代码前先读取目标区域，完成最后一次编辑后在授权范围内运行 verify_changes 并核对结果。",
+        )
+
+
 class Experiments:
     def __init__(self, model):
         self.model = model
@@ -68,6 +105,7 @@ class Experiments:
         spans = [s for r in records for s in r.get("spans", ())]
         files = [f for r in records for f in r.get("files", ())]
         return dict(
+            candidate=candidate(records),
             comparison=next((r["comparison"] for r in records if r.get("comparison")), None),
             retries=sum(s.get("kind") == "retry" for s in spans),
             reverted=sum(f.get("decision") == "undo" for f in files),
