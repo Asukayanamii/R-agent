@@ -65,6 +65,7 @@ async def _load_plugins(ctx: Context) -> None:
         exporters,
         graph_tools,
         operations,
+        execution,
         plugin_policy,
         model,
         protocol,
@@ -92,6 +93,7 @@ async def _load_plugins(ctx: Context) -> None:
     await ctx.plugin(plugin_policy.plugin, essential=True)
     await ctx.plugin(store.plugin, store.default_config(), essential=True)
     await ctx.plugin(operations.plugin, essential=True)
+    await ctx.plugin(execution.plugin, essential=True)
     await ctx.plugin(model.plugin, model.default_config(), essential=True)
     await ctx.plugin(retry.plugin, retry.default_config(), essential=True)
     await ctx.plugin(protocol.plugin, essential=True)

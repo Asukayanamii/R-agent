@@ -28,6 +28,7 @@ from typing import Any
 from langchain_core.tools import StructuredTool
 
 from app.plugins.builtin.plugin_policy import policy
+from app.plugins.builtin.execution import grant
 
 from app.agent.runtime import current_workspace
 from app.agent.tools.common import MAX_BYTES, clip_bytes, fail, redact_secrets
@@ -66,6 +67,7 @@ async def attach(ctx: Any, declaration: Declaration, config: Any = None) -> None
     """
     active = policy(ctx)
     active.require("stdio")
+    grant(declaration.source_id, declaration.scope or _workspace())
     release = active.quotas.reserve()
     try:
         ctx.cleanup(release, f'outproc:quota:{declaration.key}')
@@ -185,6 +187,7 @@ def _build_tool(ctx: Any, declaration: Declaration, source: 'Source', spec: dict
     quotas = policy(ctx).quotas
 
     async def invoke(**kwargs: Any) -> str:
+        grant(declaration.source_id, _workspace(), local_name)
         with quotas.lease("stdio:" + declaration.source_id):
             return await execute(**kwargs)
 
