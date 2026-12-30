@@ -92,6 +92,7 @@
         await api("/flows/"+item.id+"/automation",{mode,confirm:true,root,repo,base,branch,start,job,upstream});
         await refresh();
       });
+      if(item.recovery)card.append(el("small","",item.recovery.kind+" · 同类反馈 "+item.recovery.repeat+" 次 · "+item.recovery.steps));
       if(item.automation?.detail)card.append(el("p","",item.automation.detail));
       if(item.automation?.running)actions.append(auto("stop","停止自动推进"));
       else if(item.automation && ["waiting","develop","review","failed"].includes(item.phase)){

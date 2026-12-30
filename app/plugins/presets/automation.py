@@ -1,7 +1,9 @@
 """显式授权的开发流程驱动。授权仅在内存中有效，停止时不重放外部操作。"""
 
 import asyncio
+import hashlib
 import json
+import re
 from time import monotonic
 from typing import Literal
 
@@ -52,7 +54,49 @@ async def scope(flow, permit):
         raise InvalidInput("变更规模超过本次授权")
 
 
+BLOCKED = {
+    "cancelled": "已取消",
+    "timeout": "超时",
+    "limited": "达到预算",
+    "interrupted": "执行中断",
+    "error": "执行失败",
+    "partial": "仅部分完成",
+}
+
+
+def repair_plan(flow):
+    log = flow.get("log", "")
+    if flow["phase"] == "review":
+        reason, steps = "审查", "先逐项核对审查发现，补充复现用例，再修改实现并复测"
+    elif re.search("ModuleNotFoundError|ImportError|command not found|ENOENT", log, re.I):
+        reason, steps = (
+            "环境",
+            "核对项目依赖声明和工具路径，不自动安装系统依赖；环境不具备时停止并说明",
+        )
+    elif re.search("AssertionError|FAILED|assert ", log, re.I):
+        reason, steps = (
+            "断言",
+            "定位首个失败用例和数据流，先最小复现，再修复并运行关联测试，不弱化断言",
+        )
+    elif re.search("SyntaxError|TypeError|compile error", log, re.I):
+        reason, steps = "编译或类型", "先检查出错符号及调用方的接口约定，再做最小修改并复测"
+    else:
+        reason, steps = "验证", "缩小变更范围，先单独复现首个失败，再回到完整验证"
+    digest = hashlib.sha256((reason + log).encode()).hexdigest()
+    last = flow.get("recovery", {})
+    repeat = last.get("repeat", 0) + 1 if digest == last.get("digest") else 1
+    if repeat > 1:
+        steps = "相同失败再次出现，检查上轮假设并换一个可验证方案。" + steps
+    return dict(kind=reason, steps=steps, digest=digest, repeat=repeat)
+
+
 class Driver:
+    def replan(self, flow):
+        plan = repair_plan(flow)
+        if plan["repeat"] >= 3:
+            raise InvalidInput("相同反馈连续三次，停止自动修复，请重新核对目标")
+        return plan
+
     def __init__(self):
         self.active = {}
         self.messages = {}
@@ -134,6 +178,18 @@ class Driver:
                 ):
                     raise InvalidInput("上游工作区或分支已变化")
                 if parent["phase"] != "merged":
+                    status = await center.dev.status(parent)
+                    if status in BLOCKED:
+                        raise InvalidInput("上游" + BLOCKED[status] + "，请处理上游后重新授权")
+                    if parent_id not in self.active:
+                        if parent["phase"] == "failed":
+                            raise InvalidInput("上游验证未通过且未在修复")
+                        if parent["phase"] == "review":
+                            decisions = await center.rows(
+                                "SELECT verdict FROM reviews WHERE job=?", parent["job"]
+                            )
+                            if decisions and decisions[0]["verdict"] == "FIX":
+                                raise InvalidInput("上游审查要求修复")
                     waiting.append(parent_id)
             if not waiting:
                 return await center.dev.advance(key, "activate", validate=validate)
@@ -164,7 +220,7 @@ class Driver:
                         pass
                     continue
                 if status != "done":
-                    raise InvalidInput("当前任务未正常结束")
+                    raise InvalidInput(BLOCKED.get(status, "当前任务未正常结束"))
                 phase = flow["phase"]
                 if phase == "develop":
                     action = "verify"
