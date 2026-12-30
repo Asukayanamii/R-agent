@@ -40,7 +40,7 @@ def grant(source, workspace, tool=None):
 
 def stage(root, target):
     total = 0
-    for i, path in enumerate(walk_files(root, limit=20001)):
+    for i, path in enumerate(walk_files(root, limit=sys.maxsize)):
         if i >= 20000 or not path.is_file():
             raise InvalidInput("工程文件数量或类型不支持隔离复制")
         total += path.stat().st_size
