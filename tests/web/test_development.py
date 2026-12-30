@@ -427,3 +427,57 @@ async def test_authorized_downstream(tmp_path):
         assert Path(second["path"]).is_dir()
     finally:
         await center.stop()
+
+
+async def test_resume_checkpoint(tmp_path, monkeypatch):
+    driver = pytest.importorskip("app.plugins.presets.automation").Driver()
+    root = tmp_path / "repo"
+    repo(root)
+    service = SimpleNamespace(
+        runs=SimpleNamespace(path=tmp_path / "state.db"), services={"flow_driver": driver}.get
+    )
+
+    async def start():
+        center = TaskCenter(service)
+        await center.start()
+        center.worker.cancel()
+        await asyncio.gather(center.worker, return_exceptions=True)
+        return center
+
+    center = await start()
+    try:
+        f = await center.dev.create(str(root), "local", local=True)
+        file = Path(f["path"]) / "file.py"
+        file.write_text("x=2")
+        await center.db.execute("UPDATE jobs SET status='running'")
+    finally:
+        await center.stop()
+    center = await start()
+    called = []
+
+    async def verify(path):
+        called.append(path)
+        return [dict(command=["pytest"])]
+
+    monkeypatch.setattr(dev, "verify", verify)
+    try:
+
+        async def resume(job):
+            return await center.dev.advance(f["id"], "resume", job=job)
+
+        with pytest.raises(InvalidInput):
+            await resume("different")
+        (root / "extra").touch()
+        with pytest.raises(InvalidInput):
+            await resume(f["job"])
+        (root / "extra").unlink()
+        result = await resume(f["job"])
+        assert result["phase"] == "review" and result["checkpoint"]["job"] == f["job"]
+        assert result["job"] != f["job"] and not driver.active
+        await center.db.execute("UPDATE jobs SET status='interrupted'")
+        file.write_text("x=3")
+        with pytest.raises(InvalidInput):
+            await resume(result["job"])
+        assert called == [file.parent]
+    finally:
+        await center.stop()

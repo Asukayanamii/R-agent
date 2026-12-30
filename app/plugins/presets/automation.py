@@ -111,6 +111,33 @@ class Driver:
         await asyncio.gather(*tasks, return_exceptions=True)
         self.active.clear()
 
+    async def resume(self, dev, flow):
+        """恢复本地审查链，不续用上次授权，不重放开发工具。"""
+        root = flow["root"]
+        if (
+            flow["id"] in self.active
+            or await command(root, "branch", "--show-current") != flow["base"]
+            or await command(root, "rev-parse", "HEAD") != flow["start"]
+            or await command(root, "status", "--porcelain")
+        ):
+            raise InvalidInput("自动流程尚未停止，或原分支、基线、工作区已经改变")
+        tree = await dev.stage(flow)
+        if flow["phase"] == "review" and tree != flow.get("tree"):
+            raise InvalidInput("审查中断后差异已改变，请手动重新测试并审查")
+        await scope(
+            flow,
+            Permission(
+                mode="review",
+                confirm=True,
+                **{k: flow[k] for k in ("root", "repo", "base", "branch", "start", "job")},
+            ),
+        )
+        await dev.check(flow)
+        flow["checkpoint"] = dict(
+            job=flow["job"], phase=flow["phase"], tree=tree, start=flow["start"]
+        )
+        return await dev.verify(flow, expected_tree=tree)
+
     async def configure(self, center, key, body):
         try:
             permit = Permission.model_validate(body)
