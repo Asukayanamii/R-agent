@@ -105,9 +105,18 @@ class Runs(Snapshots, Journal):
                 report["guidance_disabled"] = cursor.rowcount > 0
 
     async def save(self, turn):
+        archive = None
         if turn.journal and turn.final:
+            started = turn.ms()
             await self.capture(turn, turn.final.values.get("messages", []))
+            archive = (started, turn.ms())
         report = turn.report()
+        profiler = self.services("run_profiler") if hasattr(self, "services") else None
+        if profiler:
+            try:
+                report["profile"] = profiler.summarize(report, archive=archive)
+            except Exception:
+                logging.getLogger(__name__).exception("性能统计不可用")
         packed = await asyncio.to_thread(pack, turn) if turn.changes else None
         async with self.lock:
             if self.path and self.path != ":memory:" and turn.after:

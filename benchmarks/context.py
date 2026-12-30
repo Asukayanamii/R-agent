@@ -1,5 +1,6 @@
 """python -m benchmarks.context。合成检查点消息到模型输入，不含网络、图重放和生成。"""
 
+import argparse
 import asyncio
 import json
 import statistics
@@ -53,6 +54,10 @@ async def prepare(turn, messages, cut):
     return len(view), size
 
 
+def regressions(values, baseline, tolerance):
+    return [key for key, value in values.items() if value > baseline[key] * (1 + tolerance)]
+
+
 async def run():
     with tempfile.TemporaryDirectory() as root:
         db = Runs(str(Path(root) / "sample.db"))
@@ -77,10 +82,23 @@ async def run():
                 turn.final = SimpleNamespace(values={"messages": messages})
                 turn.after = prev = str(i + 1)
                 await db.capture(turn, messages)
-            print(json.dumps({k: round(statistics.median(v), 2) for k, v in samples.items()}))
+            return {k: round(statistics.median(v), 2) for k, v in samples.items()}
         finally:
             await db.db.close()
 
 
 if __name__ == "__main__":
-    asyncio.run(run())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--tolerance", type=float, default=0.3)
+    args = parser.parse_args()
+    if not 0 <= args.tolerance <= 10:
+        parser.error("tolerance 超出范围")
+    values = asyncio.run(run())
+    print(json.dumps(values))
+    if args.baseline:
+        failed = regressions(
+            values, json.loads(args.baseline.read_text(encoding="utf-8-sig")), args.tolerance
+        )
+        if failed:
+            raise SystemExit("耗时退化 " + ", ".join(failed))
