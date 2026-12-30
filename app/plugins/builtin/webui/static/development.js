@@ -35,7 +35,7 @@
       const team=button("本地并行开发",async()=>{
         const goals=goal.value.split("\n").map(g=>g.trim()).filter(Boolean);
         if(!goals.length || goals.length>4)throw Error("请每行填写一个目标，最多四项");
-        if(!confirm("为 "+goals.length+" 个目标分别创建本地分支与工作树，并启动开发？"))return;
+        if(!confirm("为 "+goals.length+" 个目标安排本地开发？声明路径重叠的目标将按顺序等待上游合并，未声明路径的任务无法预判冲突。"))return;
         const options={};
         if(!plan.hidden && (contract.value.trim() || mapping.value.trim())){
           options.contract=contract.value.trim();
@@ -72,7 +72,7 @@
       card.append(track);
       if(item.plan){
         card.append(el("small","","目标 "+item.plan.index+" · 等待 "+(item.plan.upstream.join(", ")||"无")));
-        if(item.plan.overlaps.length)card.append(el("p","","与目标 "+item.plan.overlaps.join(", ")+" 的建议路径有重叠"));
+        if(item.plan.overlaps.length)card.append(el("p","","与目标 "+item.plan.overlaps.join(", ")+" 的建议路径有重叠，已按依赖顺序安排"));
       }
       if(item.log)card.append(el("p","",item.log));
       if(item.job)actions.append(button("查看会话",()=>open(item.job)));
