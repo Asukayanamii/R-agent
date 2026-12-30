@@ -53,6 +53,12 @@ class TaskCenter:
         CREATE TABLE IF NOT EXISTS worker_lease(job TEXT PRIMARY KEY,expires REAL);
         UPDATE jobs SET status='interrupted' WHERE status IN ('running','paused');
         """)
+        columns = {r["name"] for r in await self.rows("PRAGMA table_info(project_notes)")}
+        for column in ("source", "fingerprint"):
+            if column not in columns:
+                await self.db.execute(
+                    f"ALTER TABLE project_notes ADD COLUMN {column} TEXT DEFAULT ''"
+                )
         from .budget import Ledger
         from .development import Development
 
@@ -124,6 +130,8 @@ class TaskCenter:
             result["notes"] = await self.rows(
                 "SELECT * FROM project_notes WHERE root=? ORDER BY rowid DESC", root
             )
+            result["note_evidence"] = bool(self.services("note_evidence"))
+            await self.check_notes(root, result["notes"])
         if view in ("", "jobs"):
             result["scheduling"] = bool(self.services("follow_job"))
             result["budget"] = await self.ledger.report(root)
@@ -136,31 +144,55 @@ class TaskCenter:
             )
         return result
 
-    async def remember(self, workspace, category, body, enabled, key=""):
+    async def fingerprint(self, root, source):
+        if stamp := self.services("note_evidence"):
+            try:
+                return await asyncio.to_thread(stamp, root, source)
+            except Exception:
+                logger.warning("无法验证项目记忆来源")
+        return ""
+
+    async def check_notes(self, root, notes):
+        stamps = {}
+        for note in notes:
+            source = note["source"]
+            saved = note.pop("fingerprint")
+            if source and source not in stamps:
+                stamps[source] = await self.fingerprint(root, source)
+            note["stale"] = bool(source and (not saved or stamps[source] != saved))
+
+    async def remember(self, workspace, category, body, enabled, key="", source=None):
         root = root_of(workspace)
         if not body.strip():
             raise InvalidInput("请填写记忆内容")
+        fingerprint = source
+        if source:
+            fingerprint = await self.fingerprint(root, source)
+            if not fingerprint:
+                raise InvalidInput("请启用来源验证插件并选择项目内可读的普通文件（最大 1 MiB）")
         if key:
             changed = await self.db.execute(
-                "UPDATE project_notes SET category=?,body=?,enabled=? WHERE root=? AND id=?",
-                (category, body.strip(), enabled, root, key),
+                "UPDATE project_notes SET category=?,body=?,enabled=?,source=coalesce(?,source),fingerprint=coalesce(?,fingerprint) WHERE root=? AND id=?",
+                (category, body.strip(), enabled, source, fingerprint, root, key),
             )
             if not changed.rowcount:
                 raise InvalidInput("该项目中不存在此记忆")
         else:
             key = uuid4().hex
             await self.db.execute(
-                "INSERT INTO project_notes VALUES(?,?,?,?,?)",
-                (key, root, category, body.strip(), enabled),
+                "INSERT INTO project_notes(id,root,category,body,enabled,source,fingerprint) VALUES(?,?,?,?,?,?,?)",
+                (key, root, category, body.strip(), enabled, source or "", fingerprint or ""),
             )
         return key
 
     async def prompt(self, workspace):
         notes = await self.rows(
-            "SELECT category,body FROM project_notes WHERE root=? AND enabled=1 ORDER BY rowid DESC LIMIT 20",
+            "SELECT category,body,source,fingerprint FROM project_notes WHERE root=? AND enabled=1 ORDER BY rowid DESC LIMIT 20",
             os.path.normcase(str(Path(workspace).resolve())),
         )
-        return "\n".join(f"[{n['category']}] {n['body']}" for n in notes)[:4800]
+        if notes:
+            await self.check_notes(workspace, notes)
+        return "\n".join(f"[{n['category']}] {n['body']}" for n in notes if not n["stale"])[:4800]
 
     async def enqueue(
         self,

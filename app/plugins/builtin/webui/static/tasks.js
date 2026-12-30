@@ -54,8 +54,10 @@
       const category=el("select");category.setAttribute("aria-label","记忆分类");
       for(const name of ["架构","约定","决策","经验"]) category.append(el("option","",name));
       if(note){body.value=note.body;category.value=note.category;}
-      editor.append(body,row(category,button(note?"更新记忆":"保存并启用",async()=>{
-        await api("/notes",{workspace:root,id:note?.id||"",body:body.value,category:category.value,enabled:note?!!note.enabled:true});
+      const source=input("可选来源文件，填写项目相对路径");source.value=note?.source||"";source.id="noteSource";
+      editor.append(body,source,row(category,button(note?"更新记忆":"保存并启用",async()=>{
+        if(note?.source&&!confirm("确认已核对来源文件？保存将按当前版本重新绑定，留空会解除绑定。"))return;
+        await api("/notes",{workspace:root,source:source.value.trim(),id:note?.id||"",body:body.value,category:category.value,enabled:note?!!note.enabled:true});
         compose();await refresh();
       },"primary")),el("small","","启用的记忆会随本项目对话发送给模型，最多 20 条、合计 4800 字符。请勿填写密钥。"));
       if(note)editor.append(button("放弃编辑",()=>compose()));
@@ -65,8 +67,9 @@
     const card=el("article"), actions=row();
     if(view==="notes"){
       card.append(row(el("span","state",item.category),el("small","",item.enabled?"已启用":"已停用")),el("p","",item.body));
+      if(item.source)card.append(el("small","",item.source+(item.stale?" · 来源已变更或无法验证，暂停引用":" · 已核验")));
       actions.append(button("编辑",()=>compose(item)),button(item.enabled?"停用":"启用",async()=>{
-        await api("/notes",{...item,enabled:!item.enabled,workspace:root});await refresh();
+        await api("/notes",{...item,source:undefined,enabled:!item.enabled,workspace:root});await refresh();
       }),button("删除",async()=>{
         if(!confirm("删除这条项目记忆？"))return;
         await api("/notes/"+item.id+"?"+new URLSearchParams({workspace:root}),undefined,"DELETE");compose();await refresh();
@@ -106,6 +109,7 @@
         b.stage+" · 本月 "+b.tokens+" tokens · 今日费用 "+(b.today??"未知")+" / 本月 "+(b.month??"未知")+
         (b.uncertain?" · "+b.uncertain+" 次未精确结算":"")).join("　");
     }
+    if(view==="notes"&&$("noteSource"))$("noteSource").hidden=!data.note_evidence&&!$("noteSource").value;
     views[view]?.configure?.(data);
   }
   async function show(name){
