@@ -48,7 +48,15 @@ async def test_local_catalog(tmp_path, monkeypatch):
         path.write_text(package.model_dump_json().replace("1.0.0", "1.0.1"))
         await m.change("catalog", "reload")
         assert not ctx.tools.get("catalog_demo")
+        row = next(r for r in m.rows() if r.get("catalog") == "demo")
+        assert (
+            row["changed"]
+            and row["previous_revision"] == package.revision
+            and row["state"] == "待复核"
+        )
         rev = LookupPackage.read(path).revision
+        await m.package("demo", rev, False)
+        assert not next(r for r in m.rows() if r.get("catalog") == "demo")["changed"]
         await m.package("demo", rev, True)
         await m.package("demo", rev, False)
         assert not ctx.tools.get("catalog_demo")

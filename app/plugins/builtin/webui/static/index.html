@@ -2618,18 +2618,27 @@ function pluginRow(row) {
   // 内置插件没有 file，也不在管理范围：不给动作，免得点了必然失败
   if (row.catalog) {
     const install = row.state !== "ACTIVE";
-    const label = install ? "安装" : "卸载";
+    const label = install ? (row.changed ? "复核并安装" : "安装") : "卸载";
     const button = el("button", "", label);
     button.disabled = pluginBusy;
     button.onclick = async () => {
       const ok = await confirmDialog({
         title: label + "查询包",
-        bodyHtml: escapeHtml(row.source + " · " + row.reason + " · " + row.revision.slice(0,12)) + "<br>工具对全部工作区可用。查询结果可能进入模型请求，请确认来源可信。",
+        bodyHtml: escapeHtml(row.source + " · " + row.reason) + "<br>本次授权摘要 " + escapeHtml(row.revision) + (row.changed ? "<br>原授权摘要 " + escapeHtml(row.previous_revision) : "") + "<br>工具对全部工作区可用。查询结果可能进入模型请求，请确认来源可信。",
         okText: label
       });
       if (ok) pluginAction("/plugins/catalog", {name:row.catalog, revision:row.revision, install, confirm:true, workspace:pluginWs});
     };
     acts.appendChild(button);
+    if (row.changed) {
+      const revoke = el("button", "", "撤销旧授权");
+      revoke.disabled = pluginBusy;
+      revoke.onclick = async () => {
+        if (await confirmDialog({title:"撤销旧授权", bodyHtml:escapeHtml(row.catalog + " · " + row.previous_revision), okText:"撤销"}))
+          pluginAction("/plugins/catalog", {name:row.catalog, revision:row.revision, install:false, confirm:true, workspace:pluginWs});
+      };
+      acts.appendChild(revoke);
+    }
   } else if (row.preset && !row.locked) {
     const active = row.state === "ACTIVE";
     for (const [label, action] of [[active ? "停用" : "启用", active ? "disable" : "enable"], ["重载", "reload"]]) {

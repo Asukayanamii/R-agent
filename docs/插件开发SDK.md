@@ -54,3 +54,16 @@ R_AGENT_WASM_ALLOW='{"echo":"替换为完整的小写十六进制摘要"}'
 ### 进程和并发配额
 
 内置 plugin_policy 按应用实例共享计数。R_AGENT_PLUGIN_PEERS 默认 16 个常驻 stdio/MCP 连接，R_AGENT_PLUGIN_TIMEOUT 将单次协议请求超时限制在默认 120 秒以内。R_AGENT_PLUGIN_CALLS 默认 16 个并发工具调用，R_AGENT_PLUGIN_SOURCE_CALLS 默认同来源 4 个。两项并发限制覆盖 stdio/MCP、WASM 工具和远程市场查询，达到上限立即拒绝，插件清单显示本次运行累计拒绝次数。配置修改后重启生效。原有审批与 WASM 限制继续生效。配额只限制宿主调度，不限制任意原生程序的 CPU、内存或派生进程。
+
+## 离线发布与升级核对
+
+```shell
+python -m app.plugins.sdk checks.json
+python -m app.plugins.sdk pack release.json checks.json
+python -m app.plugins.sdk check release.json
+python -m app.plugins.sdk diff previous.json release.json
+```
+
+pack 按包名排序生成目录清单，打印原始字节 SHA-256。使用支持硬链接的文件系统，输出必须是新文件。check 使用与远程下载相同的验证器并显示摘要和包数。diff 只输出增删变更的包名、版本、权限和内容摘要，能识别版本号不变的内容变更。不得使用重复字段或重复包名。
+
+插件面板对同名但授权摘要不同的包显示待复核，允许撤销旧授权或核对后重新安装。远程包的授权摘要额外绑定来源主机，与完整清单的下载摘要不同。未取得有效包时不加载工具。

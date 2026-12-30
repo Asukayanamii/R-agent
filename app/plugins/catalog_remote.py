@@ -14,9 +14,7 @@ from urllib.parse import urlsplit
 from langchain_core.tools import tool
 
 from app.common.exceptions import InvalidInput
-from app.plugins.sdk import LookupPackage
-
-LIMIT = 256 * 1024
+from app.plugins.sdk import LIMIT, manifest
 
 
 def download(url, digest):
@@ -50,15 +48,7 @@ def download(url, digest):
         conn.close()
     if hashlib.sha256(data).hexdigest() != digest:
         raise ValueError("catalog digest mismatch")
-    items = json.loads(data)
-    if not isinstance(items, list) or not 1 <= len(items) <= 32:
-        raise ValueError("catalog size")
-    packages = [LookupPackage.model_validate(item) for item in items]
-    if len(set(p.name for p in packages)) != len(packages) or any(
-        len(p.model_dump_json().encode()) > 65536 for p in packages
-    ):
-        raise ValueError("duplicate or excessive package")
-    return parsed.hostname, packages
+    return parsed.hostname, manifest(data)
 
 
 # 固定的解释器程序。数据只走 stdin，禁止把清单字段拼进命令行。
