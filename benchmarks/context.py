@@ -58,7 +58,7 @@ def regressions(values, baseline, tolerance):
     return [key for key, value in values.items() if value > baseline[key] * (1 + tolerance)]
 
 
-async def run():
+async def run(cold=False):
     with tempfile.TemporaryDirectory() as root:
         db = Runs(str(Path(root) / "sample.db"))
         await db.open()
@@ -67,6 +67,9 @@ async def run():
             prev = ""
             samples = {"new_turn": [], "same_turn": []}
             for i in range(8):
+                if cold and i:
+                    await db.db.close()
+                    await db.open()
                 tail = HumanMessage(content="new request", id="goal" + str(i))
                 messages = [*messages, tail]
                 turn = Turn("t", journal=db, before=prev, appended={len(messages) - 1: tail.id})
@@ -91,10 +94,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--tolerance", type=float, default=0.3)
+    parser.add_argument("--cold", action="store_true")
     args = parser.parse_args()
     if not 0 <= args.tolerance <= 10:
         parser.error("tolerance 超出范围")
-    values = asyncio.run(run())
+    values = asyncio.run(run(args.cold))
     print(json.dumps(values))
     if args.baseline:
         failed = regressions(

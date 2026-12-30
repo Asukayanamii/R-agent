@@ -12,6 +12,8 @@ from app.agent.messages import build_history
 from app.harness.events import HistoryResponse
 
 from .cold import ColdStore, encode
+from .prefix import SCHEMA as PREFIX_SCHEMA
+from .prefix import PrefixIndex
 from .shards import capture
 
 SCHEMA = """
@@ -95,11 +97,11 @@ def _serialize(thread, messages, changes, offset=0):
         )
 
 
-class Journal(ColdStore):
+class Journal(ColdStore, PrefixIndex):
     capture = staticmethod(capture)
 
     async def setup_journal(self):
-        await self.db.executescript(SCHEMA)
+        await self.db.executescript(SCHEMA + PREFIX_SCHEMA)
         columns = await self.db.execute_fetchall("PRAGMA table_info(history_rows)")
         if "digest" not in {row[1] for row in columns}:
             await self.db.execute("ALTER TABLE history_rows ADD COLUMN digest BLOB")
