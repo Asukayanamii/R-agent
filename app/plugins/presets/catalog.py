@@ -43,6 +43,7 @@ class Catalog:
         self.ctx = ctx
         self.store = ctx.get("runs")
         self.installed = {}
+        self.approved = {}
         self.items = {}
         self.remote = {}
         for item in packages():
@@ -69,6 +70,20 @@ class Catalog:
         source = self.remote[item.name] + "|" + item.revision
         return hashlib.sha256(source.encode()).hexdigest()
 
+    def metadata(self, p):
+        revision = self.revision(p)
+        prior = self.approved.get(p.name)
+        changed = bool(prior and prior != revision)
+        return dict(
+            version=p.version,
+            permission=p.permission,
+            previous_revision=prior,
+            changed=changed,
+            state="ACTIVE" if p.name in self.installed else "待复核" if changed else "未安装",
+            reason=f"{p.name} {p.version} · {p.permission} · 只读包内条目"
+            + (f" · 已批准摘要 {prior[:12]} 与当前版本不符" if changed else ""),
+        )
+
     def rows(self):
         return [
             dict(
@@ -76,8 +91,7 @@ class Catalog:
                 source=self.remote.get(p.name, "本地市场"),
                 catalog=p.name,
                 revision=self.revision(p),
-                state="ACTIVE" if p.name in self.installed else "未安装",
-                reason=f"{p.name} {p.version} · 只读包内条目",
+                **self.metadata(p),
             )
             for p in self.items.values()
         ]
@@ -98,6 +112,7 @@ class Catalog:
                 "CREATE TABLE IF NOT EXISTS lookup_installs(name TEXT PRIMARY KEY,revision TEXT)"
             )
             rows = await self.store.db.execute_fetchall("SELECT name,revision FROM lookup_installs")
+        self.approved = dict(rows)
         for name, revision in rows:
             item = self.items.get(name)
             if item and self.revision(item) == revision:
@@ -107,7 +122,7 @@ class Catalog:
         item = self.items.get(name)
         if not item or self.revision(item) != revision:
             raise InvalidInput("包已变化或不存在，请刷新")
-        if install == (name in self.installed):
+        if (install and name in self.installed) or (not install and name not in self.approved):
             return
         async with self.store.lock:
             try:
@@ -124,8 +139,12 @@ class Catalog:
                 if install and name in self.installed:
                     self.installed.pop(name)()
                 raise
-            if not install:
-                self.installed.pop(name)()
+            if install:
+                self.approved[name] = revision
+            else:
+                self.approved.pop(name, None)
+                if name in self.installed:
+                    self.installed.pop(name)()
 
 
 async def apply(ctx):
