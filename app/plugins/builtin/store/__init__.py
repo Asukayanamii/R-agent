@@ -51,10 +51,15 @@ async def _open_checkpointer(ctx: Any, path: str) -> Any:
 
     from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
+    from .replay import ReplayCodec
+
     db_file = Path(path)
     db_file.parent.mkdir(parents=True, exist_ok=True)
     manager = AsyncSqliteSaver.from_conn_string(str(db_file))
     checkpointer = await manager.__aenter__()
+    codec = ReplayCodec(checkpointer.serde)
+    checkpointer.serde = codec
+    ctx.cleanup(codec.clear, 'store.replay')
     ctx.cleanup(lambda: manager.__aexit__(None, None, None), 'store.checkpointer')
     ctx.logger.info('会话状态落盘至 %s', db_file.resolve())
     return checkpointer
