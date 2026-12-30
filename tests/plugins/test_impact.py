@@ -26,3 +26,33 @@ def test_incremental_calls(tmp_path, monkeypatch):
     assert query()["stats"]["truncated"]
     with pytest.raises(ValueError):
         graph.impact(tmp_path, db, "../x", 3)
+
+
+def test_alias_and_base(tmp_path):
+    (tmp_path / "a.py").write_text(
+        "from lib import api as local\nclass Child(Base): pass\ndef wrapper(): local()"
+    )
+    assert graph.impact(tmp_path, None, "api", 1)["edges"][0]["local"] == "local"
+    assert graph.impact(tmp_path, None, "Base", 1)["edges"][0]["caller"] == "Child"
+    (tmp_path / "a.test.ts").write_text("function check(){api()}")
+
+    def reader(suffix, source):
+        return [("call", 1, "check -> api")]
+
+    assert graph.impact(tmp_path, None, "api", 1, reader)["related_tests"] == ["a.test.ts:1"]
+
+
+@pytest.mark.anyio
+async def test_symbols(tmp_path):
+    class Client:
+        async def request(self, method, params):
+            assert method == "workspace/symbol"
+            return [
+                dict(
+                    name="fn",
+                    location=dict(uri=(folder / "file.py").as_uri(), range={"start": {"line": 1}}),
+                )
+                for folder in [tmp_path, tmp_path.parent]
+            ]
+
+    assert await graph.symbols(Client(), tmp_path, "fn") == ["file.py:2"]
