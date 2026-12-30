@@ -158,6 +158,7 @@ def make_model_node(
             turn.reason = exhausted(turn)
             if turn.reason:
                 return {"messages": [AIMessage(content=turn.reason, id=uuid4().hex)]}
+        prepared_at = turn.ms() if turn else 0
         if turn and workspace in turn.static:
             static = turn.static[workspace]
         else:
@@ -210,6 +211,7 @@ def make_model_node(
             selected = choose(routes, model, turn, messages, size)
             turn.model_name = model_id(selected)
             turn.context_usage[-1].update(model=turn.model_name, window=window(selected), route=turn.routing)
+            turn.context_usage[-1].update(prepare_start_ms=prepared_at, prepare_ms=turn.ms()-prepared_at)
             turn.reason = guard(turn, selected, size)
             if turn.reason:
                 return {"messages": [AIMessage(content=turn.reason, id=uuid4().hex)]}
