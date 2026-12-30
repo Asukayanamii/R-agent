@@ -3,6 +3,8 @@
 import asyncio
 import hashlib
 import json
+import logging
+import sqlite3
 
 
 def _pack(group):
@@ -65,6 +67,20 @@ def _prefix(turn, messages, recent):
 
 async def capture(turn, messages):
     recent = getattr(turn.journal, "shard_prefixes", {})
+    if (
+        turn.before
+        and turn.appended
+        and turn.thread_id not in recent
+        and hasattr(turn.journal, "restore_prefix")
+    ):
+        try:
+            groups = await turn.journal.restore_prefix(turn.thread_id, turn.before, MAX_GROUPS)
+            if groups:
+                recent[turn.thread_id] = (turn.before, groups)
+                if len(recent) > MAX_THREADS:
+                    recent.popitem(last=False)
+        except sqlite3.Error:
+            logging.getLogger(__name__).exception("分片目录不可读，重新归档")
     prefix = _prefix(turn, messages, recent)
     start = prefix[-1][2] if prefix else 0
     groups, fresh = await asyncio.to_thread(_groups, messages, turn.shards, start)
@@ -88,6 +104,11 @@ async def capture(turn, messages):
     ):
         recent.pop(turn.thread_id, None)
         if 0 < len(groups) <= MAX_GROUPS:
+            if hasattr(turn.journal, "save_prefix"):
+                try:
+                    await turn.journal.save_prefix(turn, groups, len(prefix))
+                except sqlite3.Error:
+                    logging.getLogger(__name__).exception("分片目录写入失败，保留内存索引")
             recent[turn.thread_id] = (turn.after, tuple(groups))
             if len(recent) > MAX_THREADS:
                 recent.popitem(last=False)
