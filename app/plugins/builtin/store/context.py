@@ -112,8 +112,10 @@ class Journal(ColdStore, PrefixIndex):
             await self.db.executescript("""
               CREATE VIRTUAL TABLE IF NOT EXISTS shard_fts USING fts5(
                   raw, content='shards',content_rowid='rowid', tokenize='trigram');
+              CREATE TABLE IF NOT EXISTS pending_search(vault TEXT,id INTEGER PRIMARY KEY);
+              CREATE INDEX IF NOT EXISTS pending_vault ON pending_search(vault);
               CREATE TEMP TRIGGER IF NOT EXISTS shard_text_index AFTER INSERT ON shards
-              BEGIN INSERT INTO shard_fts(rowid,raw) VALUES(new.rowid,shard_text(new.raw)); END;
+              BEGIN INSERT INTO pending_search VALUES(new.vault,new.rowid); END;
             """)
             self.fts = True
         except aiosqlite.OperationalError:
@@ -121,6 +123,11 @@ class Journal(ColdStore, PrefixIndex):
 
     async def forget_thread(self, thread):
         self.shard_prefixes.pop(thread, None)
+        if self.fts:
+            await self.db.execute(
+                "DELETE FROM pending_search WHERE vault=(SELECT vault FROM vaults WHERE thread=?)",
+                (thread,),
+            )
         # 断开映射。复用 thread_id 也不能重新打开原会话。
         for table in ("vaults", "history_heads", "history_rows"):
             await self.db.execute(f"DELETE FROM {table} WHERE thread=?", (thread,))
@@ -184,10 +191,58 @@ class Journal(ColdStore, PrefixIndex):
             )
         return {ref: (mode, summary) for ref, mode, summary in rows}
 
+    async def index_pending(self, thread):
+        """首次全文检索时按库补齐索引，原文与待建记录一同持久化。"""
+        async with self.lock:
+            try:
+                await self.db.execute(
+                    """INSERT INTO shard_fts(rowid,raw)
+                    SELECT s.rowid,shard_text(s.raw) FROM pending_search p JOIN shards s ON s.rowid=p.id
+                    WHERE p.vault=(SELECT vault FROM vaults WHERE thread=?)""",
+                    (thread,),
+                )
+                await self.db.execute(
+                    "DELETE FROM pending_search WHERE vault=(SELECT vault FROM vaults WHERE thread=?)",
+                    (thread,),
+                )
+                await self.db.commit()
+            except BaseException:
+                await self.db.rollback()
+                raise
+
+    async def merge_refs(self, thread, refs, summary):
+        async with self.lock:
+            try:
+                cursor = await self.db.execute(
+                    """INSERT OR REPLACE INTO shard_refs
+                    SELECT vault,ref,CASE WHEN ref=? THEN 'compress' ELSE 'drop' END,
+                    CASE WHEN ref=? THEN ? ELSE '' END FROM shards JOIN vaults USING(vault)
+                    WHERE thread=? AND ref IN (SELECT value FROM json_each(?))""",
+                    (refs[0], refs[0], summary, thread, json.dumps(refs)),
+                )
+                if cursor.rowcount != len(refs):
+                    await self.db.rollback()
+                    return False
+                await self.db.commit()
+                return True
+            except BaseException:
+                await self.db.rollback()
+                raise
+
+    async def shard_size(self, thread, ref):
+        async with self.journal_reader() as db:
+            rows = await db.execute_fetchall(
+                """SELECT length(shard_text(raw)) FROM shards
+                JOIN vaults USING(vault) WHERE thread=? AND ref=?""",
+                (thread, ref),
+            )
+            return rows[0][0] if rows else 0
+
     async def list_shards(self, thread, query="", offset=0):
         params = [thread]
         match = ""
         if query and self.fts and len(query) >= 3 and "\x00" not in query:
+            await self.index_pending(thread)
             match = " AND s.rowid IN (SELECT rowid FROM shard_fts WHERE shard_fts MATCH ?)"
             params.append('"' + query.replace('"', '""') + '"')
         elif query:

@@ -58,6 +58,7 @@ async def context_manage(
 ) -> str:
     """自主管理本会话记忆。list 按新到旧列出引用（query 搜索原文，offset 跳过条数）。
     read 按 ref 分页看原文（offset 字符数）。compress 以 summary 替换引用，drop 移出提示，
+    pin/unpin 固定或取消。split 列出分页切片，trace 查看来源、状态和关联。merge 用逗号分隔多个 ref，合并引用到一条 summary。budget 查占用。
     restore 固定重引原文，auto 交回自动压缩。首条、当前请求和最新交换受保护。原文始终保留。"""
     turn = current_turn.get()
     if not turn or not turn.journal or turn.review:
@@ -65,6 +66,50 @@ async def context_manage(
     db = turn.journal
     tid = turn.thread_id
     offset = max(0, min(offset, 2**31))
+    action = {"pin": "restore", "unpin": "auto"}.get(action, action)
+    if action == "budget":
+        usage = turn.context_usage[-1] if turn.context_usage else {}
+        return json.dumps(
+            dict(
+                window=usage.get("window"),
+                estimated=usage.get("estimated"),
+                protected=sorted(turn.protected),
+            )
+        )
+    if action in ("split", "trace"):
+        size = await db.shard_size(tid, ref)
+        if not size:
+            return "引用不存在"
+        if action == "split":
+            return json.dumps(
+                dict(
+                    ref=ref,
+                    chars=size,
+                    offsets=list(range(offset, min(offset + 6000 * 32, size), 6000)),
+                    next_offset=offset + 6000 * 32 if size > offset + 6000 * 32 else None,
+                )
+            )
+        state = (await db.references(tid)).get(ref, ("auto", ""))
+        return json.dumps(
+            dict(
+                ref=ref,
+                chars=size,
+                mode=state[0],
+                protected=ref in turn.protected,
+                related=await db.related(tid, ref),
+            ),
+            ensure_ascii=False,
+        )
+    if action == "merge":
+        refs = list(dict.fromkeys(s.strip() for s in ref.split(",")))
+        if (
+            not 2 <= len(refs) <= 12
+            or not 0 < len(summary.strip()) <= 1500
+            or turn.protected.intersection(refs)
+        ):
+            return "需要 2 至 12 个非保护引用和不超过 1500 字的摘要"
+        text = summary.strip() + "\n来源 " + ",".join(refs)
+        return "已合并引用" if await db.merge_refs(tid, refs, text) else "引用不存在"
     if action == "list":
         rows = await db.list_shards(tid, query[:256], offset)
         return json.dumps(rows, ensure_ascii=False)
