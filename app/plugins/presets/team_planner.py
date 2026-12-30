@@ -42,7 +42,20 @@ def prepare(count, depends, scopes):
             ):
                 overlaps[i].add(j + 1)
                 overlaps[j].add(i + 1)
-    return parents, paths, overlaps
+    # 从最近的冲突任务开始补边，保留手动依赖，不再重复添加已间接覆盖的目标。
+    scheduled = []
+    covered = []
+    for i, items in enumerate(parents):
+        direct = set(items)
+        prior = direct.union(*(covered[n - 1] for n in direct))
+        for n in sorted(overlaps[i], reverse=True):
+            if n <= i and n not in prior:
+                direct.add(n)
+                prior.add(n)
+                prior.update(covered[n - 1])
+        scheduled.append(sorted(direct))
+        covered.append(prior)
+    return scheduled, paths, overlaps
 
 
 class Assignment(BaseModel):
@@ -62,11 +75,9 @@ class Plan(BaseModel):
         goals = [f"[{t.role}] {t.goal}" for t in self.tasks]
         if len(set(goals)) != len(goals) or any("\n" in x or "\r" in x for x in goals):
             raise InvalidInput("目标重复或含换行")
-        deps, paths, conflicts = prepare(
+        deps, paths, _ = prepare(
             len(goals), [t.depends for t in self.tasks], [t.paths for t in self.tasks]
         )
-        for i, overlap in enumerate(conflicts):
-            deps[i] = sorted(set(deps[i]) | {n for n in overlap if n <= i})
         return dict(goals=goals, depends=deps, scopes=paths, contract=self.contract)
 
 
