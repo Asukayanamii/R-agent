@@ -111,6 +111,12 @@ class Runs(Snapshots, Journal):
             await self.capture(turn, turn.final.values.get("messages", []))
             archive = (started, turn.ms())
         report = turn.report()
+        policy = self.services("input_policy") if hasattr(self, "services") else None
+        if policy:
+            try:
+                report["efficiency"] = policy.metrics(report)
+            except Exception:
+                logging.getLogger(__name__).exception("用量统计不可用")
         profiler = self.services("run_profiler") if hasattr(self, "services") else None
         if profiler:
             try:
