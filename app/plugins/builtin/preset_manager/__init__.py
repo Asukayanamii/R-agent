@@ -67,6 +67,22 @@ class Manager:
                     requires=list(item[1].get("inject", ())) if item else [],
                 )
             )
+        if active := self.ctx.get("plugin_policy"):
+            q = active.quotas.snapshot()
+            denied = q["rejected"]
+            result.append(
+                dict(
+                    name="第三方工具配额",
+                    source="内置",
+                    state="ACTIVE",
+                    locked=True,
+                    reason=(
+                        f"{active.mode} · 常驻 {q['peers']}/{q['max_peers']} · 并发 {q['calls']}/{q['max_calls']}"
+                        f" · 每来源 {q['per_source']} · 拒绝次数（进程/总并发/来源）"
+                        f" {denied.get('process', 0)}/{denied.get('global', 0)}/{denied.get('source', 0)}"
+                    ),
+                )
+            )
         if catalog := self.ctx.get("lookup_catalog"):
             result.extend(catalog.rows())
         return result

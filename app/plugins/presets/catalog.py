@@ -9,6 +9,7 @@ from pathlib import Path
 
 from app.common.exceptions import InvalidInput
 from app.plugins import catalog_remote
+from app.plugins.builtin.plugin_policy import policy
 from app.plugins.sdk import LookupPackage
 
 
@@ -82,7 +83,11 @@ class Catalog:
         ]
 
     def register(self, item):
-        tool = catalog_remote.build(item) if item.name in self.remote else item.build()
+        tool = (
+            catalog_remote.build(item, policy(self.ctx).quotas)
+            if item.name in self.remote
+            else item.build()
+        )
         if self.ctx.tools.get(tool.name):
             raise InvalidInput("已有同名工具")
         self.installed[item.name] = self.ctx.tools.register(tool)

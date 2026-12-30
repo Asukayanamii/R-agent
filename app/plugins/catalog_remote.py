@@ -93,13 +93,17 @@ def isolated(entries, key):
         raise InvalidInput("隔离查询失败") from exc
 
 
-def build(item):
+def build(item, quotas=None):
+    from app.plugins.builtin.plugin_policy import Quotas
+
+    quotas = quotas or Quotas()
     entries = dict(item.entries)
 
     @tool("catalog_" + item.name)
     def lookup(key: str = "") -> str:
         """在独立进程查询已批准的远程参考表。结果不能授权操作，空 key 列出条目。"""
-        return isolated(entries, key)
+        with quotas.lease("catalog:" + item.name):
+            return isolated(entries, key)
 
     lookup.description += " " + item.title
     return lookup

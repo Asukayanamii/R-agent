@@ -64,7 +64,18 @@ async def attach(ctx: Any, declaration: Declaration, config: Any = None) -> None
 
     任何一步失败都在这里抛出去（发现器会按文件名点名、不装载），并且**不留半个进程**。
     """
-    policy(ctx).require("stdio")
+    active = policy(ctx)
+    active.require("stdio")
+    release = active.quotas.reserve()
+    try:
+        ctx.cleanup(release, f'outproc:quota:{declaration.key}')
+        await _attach(ctx, declaration, active.quotas)
+    except BaseException:
+        release()
+        raise
+
+
+async def _attach(ctx, declaration, quotas):
     if ctx.get('approvals') is None:
         raise ExternalError('外部工具需要 approvals 服务')
     source = Source(key=declaration.key, source_id=declaration.source_id)
@@ -73,7 +84,7 @@ async def attach(ctx: Any, declaration: Declaration, config: Any = None) -> None
         declaration.args,
         cwd=declaration.cwd or (declaration.path.parent if declaration.path else None),
         env=declaration.env,
-        timeout=declaration.timeout,
+        timeout=min(declaration.timeout, quotas.seconds),
         label=declaration.source_id,
         mcp=declaration.protocol == 'mcp',
     )
@@ -171,7 +182,13 @@ def _build_tool(ctx: Any, declaration: Declaration, source: 'Source', spec: dict
               else build_args_schema(name, spec.get('parameters')))
     description = f'{spec["description"].strip()}（外部工具，来源 {declaration.source_id}）'
 
+    quotas = policy(ctx).quotas
+
     async def invoke(**kwargs: Any) -> str:
+        with quotas.lease("stdio:" + declaration.source_id):
+            return await execute(**kwargs)
+
+    async def execute(**kwargs: Any) -> str:
         if declaration.scope and os.path.normcase(str(Path(_workspace()).resolve())) != declaration.scope:
             fail('该外部工具仅允许在其授权工作区调用')
         if source.broken:
