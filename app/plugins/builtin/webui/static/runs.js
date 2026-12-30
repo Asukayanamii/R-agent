@@ -252,6 +252,7 @@
     if (run.task_calls != null) detail.append(meta("任务累计 " + run.task_calls + " 次模型调用 · " + run.task_tokens + " tokens"));
     if (run.checkpoints != null) detail.append(meta("检查点 " + run.checkpoints + " 个　" +
        (run.checkpoint_bytes/1024).toFixed(1) + " KiB　图版本 " + run.graph.slice(0,12)));
+    for(const s of run.work_plan?.steps||[]) detail.append(meta(s.id+" · "+s.state+" · "+s.goal+" · 验收 "+s.accept+(s.evidence?" · "+s.evidence:"")));
     if (run.guidance_disabled) detail.append(meta("连续三次失败或达到限制，本会话的建议已自动停用。"));
     if (run.reason) detail.append(el("p","",run.reason));
     timeline(run);

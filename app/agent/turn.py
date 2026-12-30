@@ -42,6 +42,7 @@ class Turn:
     last_batch: str = ""
     consecutive: int = 0
     reason: str = ""
+    work_plan: dict = field(default_factory=lambda: {"steps": [], "revisions": []})
     task_id: str = field(default_factory=lambda: uuid4().hex)
     previous_calls: int = 0
     partial: bool = False
@@ -73,7 +74,7 @@ class Turn:
 
     def continuation(self):
         return {key: getattr(self, key) for key in (
-            "task_id", "route", "calls", "tokens", "last_batch", "consecutive", "partial", "extra_tools", "spent", "unpriced", "tool_errors")}
+            "task_id", "work_plan", "route", "calls", "tokens", "last_batch", "consecutive", "partial", "extra_tools", "spent", "unpriced", "tool_errors")}
 
     def restore(self, saved):
         for key in self.continuation():
@@ -148,6 +149,7 @@ class Turn:
             spans=self.spans,
             context_usage=self.context_usage,
             model_calls=self.calls - self.previous_calls,
+            work_plan=self.work_plan,
             task_id=self.task_id, task_calls=self.calls, task_tokens=self.tokens,
         )
 
