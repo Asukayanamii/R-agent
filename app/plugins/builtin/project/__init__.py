@@ -163,7 +163,12 @@ QUERIES = [
 ]
 
 
-async def verify(root):
+async def verify(root, *, execution=None):
+    from app.plugins.builtin.execution import Execution
+    from app.agent.turn import current_turn
+    turn = current_turn.get()
+    services = getattr(getattr(turn, "journal", None), "services", None)
+    execution = execution or (services("execution") if services else None) or Execution()
     checks = []
     if (
         (root / "pytest.ini").exists()
@@ -193,7 +198,7 @@ async def verify(root):
         fail("未识别测试或构建脚本")
     reports = []
     for args in checks:
-        report = await run(root, args, 180)
+        report = await execution.check(run, root, args)
         reports.append({"command": args, **report})
         if report["code"]:
             fail(truncate_tail(render(reports)))

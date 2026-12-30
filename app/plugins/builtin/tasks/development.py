@@ -228,13 +228,18 @@ class Development:
                 raise InvalidInput("变更包含可能的私有文件，请手工核对后移除")
         return await command(path, "write-tree")
 
+    async def checks(self, path):
+        if execution := self.center.services("execution"):
+            return await verify(path, execution=execution)
+        return await verify(path)
+
     async def verify(self, f, *, expected_tree=None):
         tree = await self.stage(f)
         if expected_tree and tree != expected_tree:
             raise InvalidInput("接续前变更已改变，请重新核对")
         p = Path(f["path"])
         try:
-            checks = await verify(p)
+            checks = await self.checks(p)
         except Exception as exc:
             f["verification_failures"] = f.get("verification_failures", 0) + 1
             f.update(log="验证失败\n" + str(exc)[-3000:], phase="failed")
@@ -406,7 +411,7 @@ class Development:
             await self.save(f)
         if f.get("needs_test"):
             try:
-                await verify(Path(path))
+                await self.checks(Path(path))
             except Exception as exc:
                 f.update(
                     log="合并验证失败，请修复后再测试。\n" + str(exc)[-2000:],
