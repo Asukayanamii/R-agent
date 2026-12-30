@@ -3,6 +3,7 @@
 from app.plugins.builtin.preset_manager import Contract, plugin_for
 
 CONTRACTS = {
+    "impact_graph": Contract(tools=("impact_chain",)),
     "note_evidence": Contract("note_evidence", ("__call__",)),
     "context_budget": Contract(
         "input_policy",
