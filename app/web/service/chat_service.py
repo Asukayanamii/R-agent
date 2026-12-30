@@ -403,6 +403,9 @@ class ChatService:
         evaluation = evaluate(records)
         if trials := self.services("policy_trials"):
             evaluation["outcomes"] = trials.outcomes(records)
+            if candidate := evaluation["outcomes"].get("candidate"):
+                evaluation["proposal"] += candidate["advice"]
+            evaluation["previous"] = await self.runs.prior_guidance(thread_id)
         return dict(runs=records, guidance=enabled, evaluation=evaluation)
 
     async def trial(self, thread_id):
@@ -418,9 +421,16 @@ class ChatService:
         finally:
             self.maintenance.discard(thread_id)
 
-    async def tune(self, thread_id, enable):
+    async def tune(self, thread_id, enable, restore=False, expected=None):
+        self._require_idle(thread_id)
         result = await self.timeline(thread_id)
         advice = result['evaluation']['proposal'] if enable else ''
+        if restore:
+            advice = result["evaluation"].get("previous")
+            if not enable or not advice or advice != expected:
+                raise InvalidInput("请重新核对可恢复的建议")
+        if enable and expected is not None and advice != expected:
+            raise InvalidInput("建议已改变，请刷新后再确认")
         if enable and not advice:
             raise InvalidInput('没有可应用的改进建议')
         await self.runs.set_guidance(thread_id, advice)

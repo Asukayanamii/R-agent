@@ -126,6 +126,13 @@
     box.append(el("p","", active || e.proposal || "当前没有重复调用或集中查询需要调整。"));
     if (e.outcomes) {
       const o=e.outcomes;
+      if(o.candidate)box.append(meta("候选依据 · "+o.candidate.tasks+" 个不同任务中观察到读取、编辑、验证且正常结束。仅表示操作顺序，不能证明修改正确。"));
+      if(e.previous)box.append(button("恢复上一条建议",()=>confirmAction("恢复",e.previous,async()=>{
+        await request("/guidance",{enable:true,restore:true,expected:e.previous});await refresh();
+      })));
+      if(active&&e.proposal&&active!==e.proposal)box.append(button("替换为当前建议",()=>confirmAction("替换",e.proposal,async()=>{
+        await request("/guidance",{enable:true,expected:e.proposal});await refresh();
+      })));
       box.append(meta("模型重试 "+o.retries+" · 部分完成 "+o.partial+" · 已接受文件 "+o.accepted+
         " · 撤销文件 "+o.reverted+" · 自动停用建议 "+o.rollbacks));
       if(o.comparison){
@@ -142,7 +149,7 @@
         })));
     }
     if (active || e.proposal) box.append(button(active ? "停用本会话建议" : "本会话采用建议", async () => {
-      await request("/guidance",{enable:!active});
+      await request("/guidance",{enable:!active,expected:active?null:e.proposal});
       await refresh();
     }));
     if (active && active === e.proposal) {

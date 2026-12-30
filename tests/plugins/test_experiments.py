@@ -74,3 +74,31 @@ async def test_real_window(tmp_path):
         assert await store.guidance("t") == "rule"
     finally:
         await store.db.close()
+
+
+async def test_trace_rule_and_restore():
+    from app.plugins.builtin.store.runs import Runs
+
+    plugin = pytest.importorskip("app.plugins.presets.experiments")
+    spans = [
+        dict(kind="tool", name=name, ok=True, args="private")
+        for name in ("read", "edit", "verify_changes")
+    ]
+    runs = [dict(task_id=str(i), spans=spans, status="done") for i in range(3)]
+    assert plugin.candidate(runs[:2] + [runs[0]]) is None
+    assert plugin.candidate([dict(runs[0], files=[dict(decision="undo")])] + runs) is None
+    result = plugin.candidate(runs)
+    assert result["tasks"] == 3 and "private" not in str(result)
+    spans.append(dict(kind="tool", name="edit", ok=True))
+    assert not plugin.candidate(runs)
+    db = Runs(":memory:")
+    await db.open()
+    try:
+        for advice in ("old", result["advice"], "old"):
+            await db.set_guidance("t", advice)
+        assert await db.prior_guidance("t") == result["advice"]
+        assert await db.guidance("t") == "old"
+        await db.delete("t")
+        assert not await db.prior_guidance("t")
+    finally:
+        await db.db.close()
