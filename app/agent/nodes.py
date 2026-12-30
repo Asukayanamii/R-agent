@@ -202,6 +202,13 @@ def make_model_node(
         if turn:
             if "recall_result" in turn.inventory:
                 messages = prompt_view.slim(turn, messages)
+            reduced = 0
+            policy = getattr(turn.journal, "services", lambda name: None)("input_policy")
+            if policy:
+                try:
+                    tools, messages, reduced = policy.prepare(turn, tools, messages, window(model))
+                except Exception:
+                    logger.exception("上下文预算策略不可用，使用原视图")
             if len(tools) < len(turn.inventory):
                 prompt += "\n如缺少能力，请先用 discover_tools 搜索工具。"
             if os.getenv("AGENT_TOKEN_ENCODING") or len(messages)>200:
@@ -211,7 +218,8 @@ def make_model_node(
             selected = choose(routes, model, turn, messages, size)
             turn.model_name = model_id(selected)
             turn.context_usage[-1].update(model=turn.model_name, window=window(selected), route=turn.routing)
-            turn.context_usage[-1].update(prepare_start_ms=prepared_at, prepare_ms=turn.ms()-prepared_at)
+            turn.context_usage[-1].update(prepare_start_ms=prepared_at, prepare_ms=turn.ms() - prepared_at,
+                                          reduced_results=reduced)
             turn.reason = guard(turn, selected, size)
             if turn.reason:
                 return {"messages": [AIMessage(content=turn.reason, id=uuid4().hex)]}

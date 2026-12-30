@@ -3,6 +3,13 @@
 from app.plugins.builtin.preset_manager import Contract, plugin_for
 
 CONTRACTS = {
+    "context_budget": Contract(
+        "input_policy",
+        (
+            "prepare",
+            "metrics",
+        ),
+    ),
     "profiler": Contract("run_profiler", ("summarize",)),
     "context_manager": Contract("context_projector", ("__call__",), ("context_manage",)),
     "memory_vectors": Contract("memory_vectors", ("similarities",)),
