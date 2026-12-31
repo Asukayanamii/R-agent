@@ -406,6 +406,8 @@ class ChatService:
             if candidate := evaluation["outcomes"].get("candidate"):
                 evaluation["proposal"] += candidate["advice"]
             evaluation["previous"] = await self.runs.prior_guidance(thread_id)
+            if hasattr(self.runs,"trial_versions"):
+                evaluation["versions"] = await self.runs.trial_versions(thread_id)
         return dict(runs=records, guidance=enabled, evaluation=evaluation)
 
     async def trial(self, thread_id):
@@ -416,15 +418,24 @@ class ChatService:
         self.maintenance.add(thread_id)
         try:
             data = await self.timeline(thread_id)
+            if hasattr(trials,"assess"):
+                return await trials.assess(self.runs, thread_id, data["evaluation"],
+                                           await self._scope_workspace(thread_id), self.services("budget"))
             return await trials.run(data["evaluation"]["proposal"],
                                     await self._scope_workspace(thread_id), self.services("budget"))
         finally:
             self.maintenance.discard(thread_id)
 
-    async def tune(self, thread_id, enable, restore=False, expected=None):
+    async def tune(self, thread_id, enable, restore=False, expected=None, version=""):
         self._require_idle(thread_id)
         result = await self.timeline(thread_id)
         advice = result['evaluation']['proposal'] if enable else ''
+        versions = result["evaluation"].get("versions", [])
+        if version:
+            match = next((v for v in versions if v["version"] == version), None)
+            if not enable or restore or not match or match["advice"] != expected:
+                raise InvalidInput("请重新确认已验证的建议版本")
+            advice = match["advice"]
         if restore:
             advice = result["evaluation"].get("previous")
             if not enable or not advice or advice != expected:
@@ -433,6 +444,9 @@ class ChatService:
             raise InvalidInput("建议已改变，请刷新后再确认")
         if enable and not advice:
             raise InvalidInput('没有可应用的改进建议')
+        latest = next((v for v in versions if v["advice"] == advice), None)
+        if enable and latest and latest["candidate"] < latest["baseline"]:
+            raise InvalidInput("最近对照有退化，已阻止该版本启用")
         await self.runs.set_guidance(thread_id, advice)
         return advice
 

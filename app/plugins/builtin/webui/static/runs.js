@@ -126,6 +126,17 @@
     box.append(el("p","", active || e.proposal || "当前没有重复调用或集中查询需要调整。"));
     if (e.outcomes) {
       const o=e.outcomes;
+      if(e.versions?.length){
+        const history=el("details");
+        history.append(el("summary","","建议验证历史 · "+e.versions.length));
+        for(const v of e.versions){
+          history.append(meta(v.checked+" UTC · "+v.model+" · "+v.version+" · 得分 "+v.baseline+" → "+v.candidate+" / "+v.total+" · "+(v.tokens??"未知")+" tokens · "+v.samples+" 条任务证据"));
+          if(v.candidate>=v.baseline&&v.advice!==active)history.append(button("采用此版本",()=>confirmAction("采用",v.advice,async()=>{
+            await request("/guidance",{enable:true,version:v.version,expected:v.advice});await refresh();
+          })));
+        }
+        box.append(history);
+      }
       if(o.candidate)box.append(meta("候选依据 · "+o.candidate.tasks+" 个不同任务中观察到读取、编辑、验证且正常结束。仅表示操作顺序，不能证明修改正确。"));
       if(e.previous)box.append(button("恢复上一条建议",()=>confirmAction("恢复",e.previous,async()=>{
         await request("/guidance",{enable:true,restore:true,expected:e.previous});await refresh();
