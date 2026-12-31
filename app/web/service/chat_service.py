@@ -486,8 +486,12 @@ class ChatService:
             if worktree:
                 workspace = await create_worktree(workspace)
             await self.set_workspace(dest, workspace)
+            if lineage := self.services("lineage"):
+                await lineage.link(thread_id, dest, key, worktree)
             await self._record(dest, '分支 · ' + datetime.fromisoformat(run['at']).astimezone().strftime('%m-%d %H:%M'), workspace)
         except BaseException:
+            if lineage := self.services("lineage"):
+                await lineage.forget(dest)
             await self._runner.delete_thread(dest)
             await self._workspaces.unbind(dest)
             raise
@@ -621,6 +625,8 @@ class ChatService:
             await self.runs.delete(thread_id)
             if studio := self.services("studio"):
                 await studio.forget(thread_id)
+        if lineage := self.services("lineage"):
+            await lineage.forget(thread_id)
         await self._index.delete(thread_id)
         if self.center:
             await self.center.db.execute("DELETE FROM jobs WHERE id=?", (thread_id,))

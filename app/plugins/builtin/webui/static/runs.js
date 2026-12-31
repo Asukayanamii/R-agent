@@ -241,6 +241,19 @@
       data.runs = data.runs.map(r => r.id === selected ? full : r);
     }
     if (stamp !== generation) return;
+    if(session)nav.append(button("会话分支",async()=>{
+      const links=await request("/branches?"+new URLSearchParams({thread_id:session}));
+      if(stamp!==generation)return;
+      detail.replaceChildren();
+      if(!links.length)detail.append(meta("选择一个已完成的回合创建分支。"));
+      for(const link of links){
+        const parent=link.child===session, target=parent?link.source:link.child;
+        const box=block((parent?"来源":"分支")+" · "+target.slice(0,12),button("切换",async()=>{
+          panel.close();await openThread(target);
+        }));
+        box.append(meta((link.isolated?"独立工作树":"共享文件")+" · 来源回合 "+link.run));
+      }
+    }));
     $("runCount").textContent = data.runs.length + " 轮";
     detail.replaceChildren();
     if (!data.runs.length) {
