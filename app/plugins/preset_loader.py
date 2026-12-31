@@ -3,6 +3,7 @@
 from app.plugins.builtin.preset_manager import Contract, plugin_for
 
 CONTRACTS = {
+    "shared_memory": Contract("shared_memory", ("change", "topics", "search"), ("project_memory",)),
     "verifiers": Contract("verifiers", ("commands", "compare"), ("regression_check",)),
     "task_planner": Contract(tools=("plan_tasks",)),
     "impact_graph": Contract(tools=("impact_chain",)),

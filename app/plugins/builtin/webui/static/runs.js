@@ -200,7 +200,14 @@
           output.replaceChildren(more);
           more.click();
         });
-        results.append(row(item.kind + " · " + item.mode, link),
+        const actions=[link];
+        if("shared_topic" in item)actions.push(button(item.shared_topic?"撤销共享 · "+item.shared_topic:"共享到项目",async()=>{
+          const topic=item.shared_topic?"":prompt("共享主题（最多 80 字）");
+          if(topic===null||(!item.shared_topic&&!topic.trim()))return;
+          if(!confirm(item.shared_topic?"确认撤销此分片的共享？":"原始分片可能包含工具输出或私有信息，同项目其他会话将能读取并发送给模型。确认共享？"))return;
+          await request("/share",{ref:item.ref,topic,confirm:true});await list(offset);
+        }));
+        results.append(row(item.kind + " · " + item.mode,...actions),
           meta(item.ref + " · " + (item.summary || item.preview)), output);
       }
       if (!rows.length) results.append(meta("没有找到片段"));
