@@ -66,6 +66,7 @@ async def _load_plugins(ctx: Context) -> None:
         exporters,
         graph_tools,
         operations,
+        panels,
         execution,
         plugin_policy,
         model,
@@ -100,6 +101,7 @@ async def _load_plugins(ctx: Context) -> None:
     await ctx.plugin(protocol.plugin, essential=True)
     await ctx.plugin(toolbox.plugin, essential=True)
     await ctx.plugin(capabilities.plugin, essential=True)
+    await ctx.plugin(panels.plugin, essential=True)
 
     # 可选：装载失败只降级（点名但不带崩内核）。
     # 每个插件的配置**由插件自己声明默认值**（`default_config()` 引用总体配置 .env），

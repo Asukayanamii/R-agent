@@ -38,3 +38,17 @@
 #tasks .metric strong {display:block;font-size:20px;font-variant-numeric:tabular-nums}
 #tasks meter {width:min(160px,40vw)}
 #taskTabs {flex-shrink:0}
+
+#tasks .dataSheet {margin:14px 0;font-variant-numeric:tabular-nums}
+.dataSheet output {font:600 13px var(--font);margin-left:auto;color:var(--link)}
+.sheetScroll {overflow:auto;max-height:38vh;margin-top:8px}
+.sheetScroll table {border-collapse:collapse;width:100%}
+.sheetScroll th {text-align:left;position:sticky;top:0;z-index:1;background:var(--bg-side)}
+.sheetScroll td {position:relative;min-width:112px;border-bottom:1px solid var(--border);padding:5px}
+#tasks .sheetScroll input,#tasks .sheetScroll button {border:0;background:transparent;width:100%;border-radius:2px;text-align:left}
+#tasks .sheetScroll input[type=number] {font-family:monospace;text-align:right}
+.sheetScroll th[aria-sort=ascending] button::after {content:" ↑"}
+.sheetScroll th[aria-sort=descending] button::after {content:" ↓"}
+.sheetBar {height:3px;position:absolute;bottom:0;left:0;background:var(--link)}
+.sheetBar.negative {background:#c47332}
+#tasks article pre {white-space:pre-wrap;overflow-wrap:anywhere}

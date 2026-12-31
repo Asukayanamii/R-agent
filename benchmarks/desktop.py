@@ -93,6 +93,18 @@ def run(root, seconds):
                     time.sleep(0.15)
                 else:
                     raise RuntimeError("workflow template")
+                if not window.evaluate_js("""(() => {
+                    const root=document.createElement("section");
+                    const get=window.mountSheet(root,{columns:["item","qty"],metric:1,
+                      rows:[["<img>",4],["blue",5]],editable:true,summary:"sum"});
+                    const box=root.querySelector("input[type=search]");
+                    box.value="blue"; box.oninput();
+                    const field=root.querySelector("input[type=number]");
+                    field.value=7; field.onchange();
+                    return !root.querySelector("img") && get().rows[1][1]===7 &&
+                        root.querySelector("output").textContent.includes("7");
+                })()"""):
+                    raise RuntimeError("interactive sheet")
                 window.evaluate_js("document.getElementById('tasksClose').click()")
                 key = request("", dict(workspace=str(root), goal="desktop probe", minutes=1))
                 query = urllib.parse.urlencode({"workspace": str(root), "view": "jobs"})
