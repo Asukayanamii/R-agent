@@ -132,6 +132,10 @@ class TaskCenter:
         result = {"root": root}
         if view in ("", "flows"):
             result["flows"] = await self.dev.list(root)
+            alternatives = self.services("alternatives")
+            result["alternatives"] = bool(alternatives)
+            if alternatives:
+                alternatives.compare(result["flows"])
             result["planning"] = bool(self.services("team_planner"))
             if trials := self.services("policy_trials"):
                 result["outcomes"] = await trials.workflows(self, root)

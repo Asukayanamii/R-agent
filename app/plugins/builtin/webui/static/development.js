@@ -6,6 +6,7 @@
   }
   views.flows={
     configure(data){
+      this.compare.hidden=!data.alternatives;
       this.planning.hidden=!data.planning;
       const o=data.outcomes;
       this.stats.textContent=o?"累计 "+o.flows+" 个流程 · 验证失败 "+o.failures+" 次 · 修复 "+
@@ -51,8 +52,16 @@
         roles.value=mapping.value=contract.value="";
         goal.value="";await refresh();
       });
+      this.compare=button("并行比较方案",async()=>{
+        const goals=goal.value.split("\n").map(g=>g.trim()).filter(Boolean);
+        const contract=prompt("每行一个方案。输入所有方案的共同目标与验收标准");
+        if(!contract||!confirm("将分别启动独立工作树，产生模型费用。请逐个验证，最终手动选择一个合并。"))return;
+        await api("/flows/team",{workspace:workspace(),goals,contract,alternatives:true,confirm:true});
+        goal.value="";await refresh();
+      });
+      this.compare.hidden=true;
       this.stats=el("small");
-      editor.append(this.stats,goal,plan,row(team,create),el("small","","本地模式每行一个独立目标，最多四项，同时开发两项。原工作区只在确认合并后更新。"),el("small","","从干净的目标分支启动。GitHub 需配置 AGENT_GITHUB=1 和 gh。发布前请在独立工作树核对实际变更。"));
+      editor.append(this.stats,goal,plan,row(team,this.compare,create),el("small","","本地模式每行一个独立目标，最多四项，同时开发两项。原工作区只在确认合并后更新。"),el("small","","从干净的目标分支启动。GitHub 需配置 AGENT_GITHUB=1 和 gh。发布前请在独立工作树核对实际变更。"));
     },
     draw(item){
       const card=el("article"), actions=row(), base="https://github.com/"+item.repo;
@@ -62,6 +71,10 @@
       if(item.issue)head.append(link(base+"/issues/"+item.issue,"Issue #"+item.issue));
       if(item.pr)head.append(link(base+"/pull/"+item.pr,"PR #"+item.pr));
       card.append(head,el("p","",item.goal),el("small","",item.path));
+      if(item.comparison){
+        const c=item.comparison;
+        card.append(el("p","","比较组 "+item.plan.team.slice(0,8)+" · 验证进度 "+c.score+"/3 · 组内最高 "+c.best+" · 修复 "+(item.repairs||0)+" 次"),el("small","",item.plan.contract));
+      }
       const steps=["开发","验证","审查","提交",item.repo?"发布":"集成","合并"];
       const current={waiting:-1,issue:0,develop:0,failed:1,review:2,committed:3,pr:4,merged:5}[item.phase];
       const track=el("ol","flowTrack");
@@ -112,7 +125,7 @@
       else if(item.automation && ["waiting","develop","review","failed"].includes(item.phase)){
         actions.append(auto("review","自动验证修复"));
         if(item.repo)actions.append(auto("publish","自动至 PR"),auto("merge","自动至合并"));
-        else actions.append(auto("integrate","自动至本地集成"));
+        else if(!item.plan?.alternative)actions.append(auto("integrate","自动至本地集成"));
       }
       if(!item.automation?.running && !["running","pending","queued","paused","held"].includes(item.status)){
         if(item.automation&&!item.repo&&item.status==="interrupted"&&["develop","review"].includes(item.phase))

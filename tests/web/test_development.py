@@ -481,3 +481,29 @@ async def test_resume_checkpoint(tmp_path, monkeypatch):
         assert called == [file.parent]
     finally:
         await center.stop()
+
+
+async def test_parallel_options(tmp_path):
+    from app.plugins.presets.alternatives import Alternatives
+
+    root = tmp_path / "compare"
+    repo(root)
+    c = TaskCenter(SimpleNamespace(runs=SimpleNamespace(path=":memory:")))
+    await c.start()
+    c.worker.cancel()
+    await asyncio.gather(c.worker, return_exceptions=True)
+    try:
+        a = Alternatives()
+        x, y = await a.create(c.dev, str(root), ["first", "second"], "test")
+        assert x["start"] == y["start"] and x["path"] != y["path"]
+        x.update(phase="merged")
+        y.update(phase="committed")
+        await c.db.execute("UPDATE jobs SET status='done'")
+        await c.dev.save(x)
+        await c.dev.save(y)
+        a.compare([x, y])
+        assert x["comparison"]["count"] == 2
+        with pytest.raises(InvalidInput, match="同组"):
+            await c.dev.advance(y["id"], "integrate")
+    finally:
+        await c.stop()
