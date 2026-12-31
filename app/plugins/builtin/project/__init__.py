@@ -163,7 +163,7 @@ QUERIES = [
 ]
 
 
-async def verify(root, *, execution=None):
+async def verify(root, *, execution=None, verifiers=None):
     from app.plugins.builtin.execution import Execution
     from app.agent.turn import current_turn
     turn = current_turn.get()
@@ -194,6 +194,9 @@ async def verify(root, *, execution=None):
         )
     if (root / "Cargo.toml").is_file():
         checks.append(["cargo", "test"])
+    verifiers = verifiers or (services("verifiers") if services else None)
+    if verifiers:
+        checks = verifiers.commands(root, checks)
     if not checks:
         fail("未识别测试或构建脚本")
     reports = []

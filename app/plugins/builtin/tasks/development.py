@@ -230,7 +230,9 @@ class Development:
 
     async def checks(self, path):
         if execution := self.center.services("execution"):
-            return await verify(path, execution=execution)
+            return await verify(
+                path, execution=execution, verifiers=self.center.services("verifiers")
+            )
         return await verify(path)
 
     async def verify(self, f, *, expected_tree=None):
