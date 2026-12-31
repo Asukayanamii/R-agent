@@ -132,3 +132,24 @@ def test_failure_analysis():
     )
     assert data["failures"]["工具未完成"] == 2 and "审批" in data["proposal"]
     assert len(data["cohorts"]) == 2
+
+
+def test_board(app, tmp_path):
+    root = {"workspace": str(tmp_path)}
+    with TestClient(app) as client:
+        for asset in ("plugins.js", "board.js"):
+            assert client.get("/ui/" + asset).status_code == 200
+        job = client.post(
+            "/chat/tasks",
+            json=dict(
+                root,
+                goal="dashboard",
+                due=(datetime.now(timezone.utc) + timedelta(hours=2)).isoformat(),
+            ),
+        ).json()["data"]
+        report = client.get("/chat/tasks", params=dict(root, view="board")).json()["data"]
+        assert report["board"][0]["job"] == job
+        assert not report["pending"]
+        assert not client.get(
+            "/chat/tasks", params=dict(workspace=str(tmp_path.parent), view="board")
+        ).json()["data"]["board"]

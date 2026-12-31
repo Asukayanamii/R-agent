@@ -32,3 +32,9 @@
 #tasks .flowTrack li{border-top:3px solid var(--border);padding-top:5px;text-align:center;font-size:12px;color:var(--text-dim)}
 #tasks .flowTrack li.passed{border-color:#30a585}
 #tasks .flowTrack li.current{color:var(--link);border-color:currentColor;font-weight:600}
+
+#tasks .boardMetrics {display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-bottom:12px}
+#tasks .metric {border:1px solid var(--border);background:var(--bg-raise);border-radius:10px;padding:10px 14px}
+#tasks .metric strong {display:block;font-size:20px;font-variant-numeric:tabular-nums}
+#tasks meter {width:min(160px,40vw)}
+#taskTabs {flex-shrink:0}

@@ -68,10 +68,20 @@ def run(root, seconds):
                     document.getElementById('tasksBtn').click();
                     const ready=document.getElementById('tasks').open &&
                         !!document.getElementById('repeatOptions') && !!window.ReadableStream;
-                    document.getElementById('tasksClose').click();
+                    document.querySelector('[data-view="board"]').click();
                     return ready;
                 })()"""):
                     raise RuntimeError("task panel")
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline:
+                    if window.evaluate_js(
+                        "document.querySelectorAll('.boardMetrics .metric').length===4"
+                    ):
+                        break
+                    time.sleep(0.15)
+                else:
+                    raise RuntimeError("engineering board")
+                window.evaluate_js("document.getElementById('tasksClose').click()")
                 key = request("", dict(workspace=str(root), goal="desktop probe", minutes=1))
                 query = urllib.parse.urlencode({"workspace": str(root), "view": "jobs"})
                 deadline = time.monotonic() + 30

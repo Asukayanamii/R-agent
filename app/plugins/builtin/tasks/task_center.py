@@ -117,6 +117,10 @@ class TaskCenter:
 
     async def overview(self, workspace, view=""):
         root = root_of(workspace)
+        if view == "board":
+            from .board import overview
+
+            return await overview(self, root)
         result = {"root": root}
         if view in ("", "flows"):
             result["flows"] = await self.dev.list(root)
