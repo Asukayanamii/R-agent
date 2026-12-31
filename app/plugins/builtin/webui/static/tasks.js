@@ -127,5 +127,11 @@
   };
   $("tasksClose").onclick=()=>dialog.close();
   dialog.onclose=()=>{events?.close();version++;};
-  window.taskPanel={labels,api,editor,input,area,button,row,refresh,open,views,workspace:()=>root};
+  function register(name,label,panel){
+    if(!/^[a-z][a-z0-9_]+$/.test(name)||name in views||["jobs","notes"].includes(name))throw Error("面板名称冲突");
+    const tab=el("button","",label);tab.dataset.view=name;
+    views[name]=panel;tabs.append(tab);
+    return ()=>{tab.remove();delete views[name];if(view===name)show("jobs").catch(e=>error.textContent=e.message);};
+  }
+  window.taskPanel={register,labels,api,editor,input,area,button,row,refresh,open,views,workspace:()=>root};
 })();

@@ -61,7 +61,7 @@ def task_routes(get_service):
     router = APIRouter(prefix="/tasks")
 
     @router.get("")
-    async def overview(workspace: str, view: Literal["", "jobs", "flows", "notes"] = ""):
+    async def overview(workspace: str, view: Literal["", "jobs", "flows", "notes", "board"] = ""):
         return Result.success(data=await get_service().center.overview(workspace, view))
 
     @router.get("/operations")
