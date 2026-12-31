@@ -81,6 +81,18 @@ def run(root, seconds):
                     time.sleep(0.15)
                 else:
                     raise RuntimeError("engineering board")
+                window.evaluate_js("""document.querySelector('[data-view="recipes"]').click()""")
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline:
+                    if window.evaluate_js("""(() => {
+                        const editor = document.querySelector('#taskComposer textarea');
+                        return !!document.querySelector('#taskComposer button.primary:enabled')
+                            && JSON.parse(editor.value).steps[1].approval === true;
+                    })()"""):
+                        break
+                    time.sleep(0.15)
+                else:
+                    raise RuntimeError("workflow template")
                 window.evaluate_js("document.getElementById('tasksClose').click()")
                 key = request("", dict(workspace=str(root), goal="desktop probe", minutes=1))
                 query = urllib.parse.urlencode({"workspace": str(root), "view": "jobs"})

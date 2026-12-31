@@ -36,6 +36,14 @@ class Goal(BaseModel):
     confirm: Literal[True]
 
 
+class Workflow(BaseModel):
+    workspace: str
+    confirm: Literal[True]
+    action: Literal["start", "resume", "approve", "pause", "cancel", "retry"]
+    key: str = ""
+    body: dict = Field(default_factory=dict)
+
+
 class Reassign(BaseModel):
     confirm: Literal[True]
     role: str
@@ -61,8 +69,22 @@ def task_routes(get_service):
     router = APIRouter(prefix="/tasks")
 
     @router.get("")
-    async def overview(workspace: str, view: Literal["", "jobs", "flows", "notes", "board"] = ""):
+    async def overview(
+        workspace: str, view: Literal["", "jobs", "flows", "notes", "board", "recipes"] = ""
+    ):
         return Result.success(data=await get_service().center.overview(workspace, view))
+
+    @router.post("/recipes")
+    async def recipe(data: Workflow):
+        center = get_service().center
+        engine = center.services("workflows")
+        if not engine:
+            raise InvalidInput("请启用工作流插件")
+        return Result.success(
+            data=await engine.action(
+                center, root_of(data.workspace), data.key, data.action, data.body
+            )
+        )
 
     @router.get("/operations")
     async def operations(workspace: str):

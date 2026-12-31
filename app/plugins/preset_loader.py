@@ -3,6 +3,7 @@
 from app.plugins.builtin.preset_manager import Contract, plugin_for
 
 CONTRACTS = {
+    "workflows": Contract("workflows", ("tick", "action", "list", "authorized")),
     "adaptive_router": Contract("adaptive_router", ("outcomes", "select")),
     "shared_memory": Contract("shared_memory", ("change", "topics", "search"), ("project_memory",)),
     "verifiers": Contract("verifiers", ("commands", "compare"), ("regression_check",)),
