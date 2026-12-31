@@ -44,3 +44,21 @@ async def test_manual_schedule():
     assert inputs == [[], [], [], [3]]
     assert planner.prepare(3, [], [["a/b"], ["a/bb"], ["a"]])[0] == [[], [], [1, 2]]
     assert planner.prepare(3, [], [[], [], []])[0] == [[], [], []]
+
+
+@pytest.mark.anyio
+async def test_team_roles():
+    calls = []
+
+    class Dev:
+        async def create(self, root, goal, *, local, plan):
+            calls.append(plan)
+            return {"id": goal}
+
+    create = planner.Planner().create
+    args = (Dev(), ".", ["one", "two"], [[], [1]], [], "verify")
+    with pytest.raises(InvalidInput):
+        await create(*args, roles=["developer", "bad"])
+    assert not calls
+    await create(*args, roles=["developer", "tester"])
+    assert calls[0]["team"] == calls[1]["team"] and calls[1]["role"] == "tester"

@@ -55,7 +55,7 @@ class Ledger:
     async def scope(self, turn):
         root = os.path.normcase(str(Path(turn.workspace or ".").resolve()))
         rows = await self.center.rows(
-            """SELECT id,root FROM flows
+            """SELECT coalesce(json_extract(payload,'$.plan.team'),id) AS id,root FROM flows
             WHERE json_extract(payload,'$.path')=? OR json_extract(payload,'$.job')=?
             LIMIT 1""",
             root,

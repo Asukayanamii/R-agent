@@ -36,7 +36,14 @@ class Goal(BaseModel):
     confirm: Literal[True]
 
 
+class Reassign(BaseModel):
+    confirm: Literal[True]
+    role: str
+    expected: str
+
+
 class Team(BaseModel):
+    roles: list[str] = Field(default_factory=list, max_length=4)
     workspace: str
     goals: list[str] = Field(min_length=1, max_length=4)
     depends: list[list[int]] = Field(default_factory=list, max_length=4)
@@ -131,16 +138,32 @@ def task_routes(get_service):
         if len(set(goals)) != len(goals) or any(not g or len(g) > 2000 for g in goals):
             raise InvalidInput("每个独立目标不超过 2000 字，不能留空或重复")
         center = get_service().center
-        if data.depends or data.scopes or data.contract:
+        if data.roles or data.depends or data.scopes or data.contract:
             planner = center.services("team_planner")
             if not planner:
                 raise InvalidInput("未启用工作树依赖插件")
             return Result.success(
                 data=await planner.create(
-                    center.dev, root, goals, data.depends, data.scopes, data.contract
+                    center.dev,
+                    root,
+                    goals,
+                    data.depends,
+                    data.scopes,
+                    data.contract,
+                    **({"roles": data.roles} if data.roles else {}),
                 )
             )
         return Result.success(data=[await center.dev.create(root, g, local=True) for g in goals])
+
+    @router.post("/flows/{key}/role")
+    async def reassign(key: str, data: Reassign):
+        center = get_service().center
+        planner = center.services("team_planner")
+        if not hasattr(planner, "reassign"):
+            raise InvalidInput("角色协作未启用")
+        return Result.success(
+            data=await planner.reassign(center.dev, key, data.role, data.expected)
+        )
 
     @router.post("/flows/new")
     async def develop(data: Goal):
