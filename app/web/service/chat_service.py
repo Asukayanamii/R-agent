@@ -112,7 +112,8 @@ class ChatService:
                 try:
                     turn.guidance = await self.runs.guidance(thread_id)
                     if hasattr(self.runs, "performance"):
-                        turn.performance = await self.runs.performance(thread_id)
+                        turn.router = self.services("adaptive_router")
+                        turn.performance = await self.runs.performance(thread_id, **({"turn": turn} if turn.router else {}))
                 except Exception:
                     logger.exception("读取建议失败，继续使用默认策略 thread=%s", thread_id)
                 if resume:

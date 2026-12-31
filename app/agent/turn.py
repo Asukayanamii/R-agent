@@ -52,6 +52,8 @@ class Turn:
     unpriced: bool = False
     routing: str = ""
     performance: dict = field(default_factory=dict)
+    route_outcomes: dict = field(default_factory=dict)
+    router: Any = None
     tool_errors: int = 0
     tokens: int = 0
     extra_tools: list = field(default_factory=list)

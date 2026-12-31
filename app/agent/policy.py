@@ -141,7 +141,17 @@ def choose(models, base, turn, messages, size=0):
                 value -= min(1, price)
         return value - size / max(1, window(model))
 
-    route, selected = max(choices.items(), key=score)
+    scores={route:score((route,m)) for route,m in choices.items()}
+    route=max(scores,key=scores.get)
+    if getattr(turn,"router",None) and not turn.review and len(choices)>1:
+        try:
+            adjusted=turn.router.select(turn,choices,scores,size,preferred)
+            if adjusted in choices and not guard(turn,choices[adjusted],size):
+                route=adjusted
+                why+=" · 历史终态和报价"
+        except Exception:
+            why+=" · 自适应不可用"
+    selected=choices[route]
     turn.routing = f"{route} · {why}" + (
         " · 根据窗口、历史表现或预算调整" if route != preferred else ""
     )
