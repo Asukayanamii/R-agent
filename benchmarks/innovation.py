@@ -41,7 +41,25 @@ async def forge(model):
     assert ToolSpec.model_validate(args["spec"]).run(" red fox  ") == "RED FOX"
 
 
-CASES = {"forge": forge, "discover": discover}
+async def panel(model):
+    from langchain_core.tools import tool
+
+    from app.plugins.builtin.panels import Panel
+
+    @tool
+    def display(spec: Panel) -> str:
+        """Display a table. Metric is a zero-based numeric column index."""
+        return spec.title
+
+    args = await generate(
+        model,
+        display,
+        "Create a table named prices with columns Product, USD, metric 1, rows Tea 3 and Milk 5. Use numbers for prices.",
+    )
+    assert sum(row[1] for row in Panel.model_validate(args["spec"]).rows) == 8
+
+
+CASES = {"panel": panel, "forge": forge, "discover": discover}
 
 
 async def run(case):
