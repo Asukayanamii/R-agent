@@ -29,7 +29,19 @@ async def discover(model):
     assert [r["gap"] for r in rows] == [False, True]
 
 
-CASES = {"discover": discover}
+async def forge(model):
+    from app.plugins.presets.forge import forge_tool
+    from app.plugins.tool_spec import ToolSpec
+
+    args = await generate(
+        model,
+        forge_tool,
+        "Create a pure text tool named clean_text. Strip outer whitespace then uppercase. Include one test.",
+    )
+    assert ToolSpec.model_validate(args["spec"]).run(" red fox  ") == "RED FOX"
+
+
+CASES = {"forge": forge, "discover": discover}
 
 
 async def run(case):
