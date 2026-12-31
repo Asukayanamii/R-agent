@@ -18,6 +18,9 @@ CREATE TABLE IF NOT EXISTS resume_budget (
     thread_id TEXT PRIMARY KEY, payload TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS advice_windows(thread_id TEXT PRIMARY KEY, start_row INTEGER);
+CREATE TABLE IF NOT EXISTS skill_tests(
+    thread TEXT, advice TEXT, report TEXT, checked TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS skill_tests_thread ON skill_tests(thread);
 CREATE TABLE IF NOT EXISTS prior_guidance(thread_id TEXT PRIMARY KEY, advice TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS run_guidance (
     thread_id TEXT PRIMARY KEY, advice TEXT NOT NULL, enabled INTEGER NOT NULL
@@ -336,6 +339,31 @@ class Runs(Snapshots, Journal):
             )
             return rows[0][0] if rows else ""
 
+    async def record_trial(self, thread, advice, report):
+        async with self.lock:
+            try:
+                await self.db.execute(
+                    "INSERT INTO skill_tests(thread,advice,report) VALUES(?,?,?)",
+                    (thread, advice, json.dumps(report, ensure_ascii=False)),
+                )
+                await self.db.execute(
+                    """DELETE FROM skill_tests WHERE thread=? AND rowid NOT IN
+                    (SELECT rowid FROM skill_tests WHERE thread=? ORDER BY rowid DESC LIMIT 20)""",
+                    (thread, thread),
+                )
+                await self.db.commit()
+            except BaseException:
+                await self.db.rollback()
+                raise
+
+    async def trial_versions(self, thread):
+        async with self.lock:
+            rows = await self.db.execute_fetchall(
+                "SELECT advice,report,checked FROM skill_tests WHERE thread=? ORDER BY rowid DESC",
+                (thread,),
+            )
+        return [dict(advice=a, checked=t, **json.loads(raw)) for a, raw, t in rows]
+
     async def prior_guidance(self, thread_id):
         async with self.lock:
             rows = await self.db.execute_fetchall(
@@ -366,6 +394,7 @@ class Runs(Snapshots, Journal):
     async def delete(self, thread_id):
         async with self.lock:
             await self.forget_thread(thread_id)
+            await self.db.execute("DELETE FROM skill_tests WHERE thread=?", (thread_id,))
             await self.db.execute("DELETE FROM prior_guidance WHERE thread_id=?", (thread_id,))
             await self.db.execute("DELETE FROM advice_windows WHERE thread_id=?", (thread_id,))
             await self.db.execute("DELETE FROM resume_budget WHERE thread_id=?", (thread_id,))

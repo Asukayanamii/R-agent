@@ -102,3 +102,36 @@ async def test_trace_rule_and_restore():
         assert not await db.prior_guidance("t")
     finally:
         await db.db.close()
+
+
+async def test_versions():
+    from app.plugins.builtin.store.runs import Runs
+    from app.web.service.chat_service import ChatService
+
+    db = Runs(":memory:")
+    await db.open()
+    try:
+        service = ChatService(
+            None,
+            None,
+            None,
+            None,
+            runs=db,
+            services={
+                "policy_trials": pytest.importorskip("app.plugins.presets.experiments").Experiments(
+                    None
+                )
+            }.get,
+        )
+        await db.record_trial("t", "rule", dict(version="a", baseline=2, candidate=3))
+        assert not await db.trial_versions("x")
+        assert await service.tune("t", True, expected="rule", version="a") == "rule"
+        with pytest.raises(InvalidInput):
+            await service.tune("t", True, expected="forged", version="a")
+        await db.record_trial("t", "rule", dict(version="a", baseline=4, candidate=2))
+        with pytest.raises(InvalidInput):
+            await service.tune("t", True, expected="rule", version="a")
+        await db.delete("t")
+        assert not await db.trial_versions("t")
+    finally:
+        await db.db.close()

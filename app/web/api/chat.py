@@ -77,6 +77,7 @@ class GuidanceRequest(BaseModel):
     thread_id: str
     enable: bool
     restore: bool = False
+    version: str = Field(default="", max_length=12)
     expected: str | None = None
 
 
@@ -166,7 +167,7 @@ async def branch(payload: BranchRequest):
 
 @router.post('/runs/guidance')
 async def guidance(payload: GuidanceRequest):
-    return Result.success(data=await get_service().tune(payload.thread_id, payload.enable, payload.restore, payload.expected))
+    return Result.success(data=await get_service().tune(payload.thread_id, payload.enable, payload.restore, payload.expected, payload.version))
 
 
 class ExportSkillRequest(BaseModel):

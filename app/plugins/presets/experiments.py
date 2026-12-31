@@ -34,6 +34,7 @@ def candidate(records):
     """按任务终态去重，只匹配固定操作，不从日志拼接建议。"""
     seen = set()
     support = 0
+    sources = []
     for record in records:
         task = record.get("task_id")
         if not task or task in seen:
@@ -59,10 +60,13 @@ def candidate(records):
                 phase = 2 if phase else 0
             elif tool == "verify_changes" and phase == 2:
                 phase = 3
-        support += int(phase == 3)
+        if phase == 3:
+            support += 1
+            sources.append(signature_of(task)[:12])
     if support >= 3:
         return dict(
             tasks=support,
+            sources=sources[:12],
             advice="修改代码前先读取目标区域，完成最后一次编辑后在授权范围内运行 verify_changes 并核对结果。",
         )
 
@@ -126,6 +130,24 @@ class Experiments:
                 root,
             )
         )[0]
+
+    async def assess(self, store, thread, evaluation, workspace, budget):
+        advice = evaluation["proposal"]
+        report = await self.run(advice, workspace, budget)
+        source = evaluation.get("outcomes", {}).get("candidate") or {}
+        meta = dict(
+            model=report["model"],
+            version=report["version"],
+            sources=source.get("sources", []),
+            samples=source.get("tasks", 0),
+            total=report["total"],
+            baseline=report["baseline"]["passed"],
+            candidate=report["candidate"]["passed"],
+            tokens=report["candidate"]["tokens"],
+            baseline_tokens=report["baseline"]["tokens"],
+        )
+        await store.record_trial(thread, advice, meta)
+        return report
 
     async def run(self, advice, workspace, budget):
         if not advice:
