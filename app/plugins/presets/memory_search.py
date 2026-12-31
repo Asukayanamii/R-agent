@@ -102,7 +102,24 @@ async def memory_search(
     if action != "search":
         return "未知操作"
     vectors = getattr(db, "services", lambda name: None)("memory_vectors")
-    hits = await asyncio.to_thread(rank, await db.candidates(thread), query[:256], links, vectors)
+    rows = await db.candidates(thread)
+    hits = await asyncio.to_thread(rank, rows, query[:256], links, vectors)
+    if query and hasattr(db, "list_shards"):
+        exact = await db.list_shards(thread, query[:256])
+        known = {h["ref"] for h in hits}
+        for item in exact:
+            if item["ref"] not in known:
+                hits.append(
+                    dict(
+                        ref=item["ref"],
+                        score=0,
+                        linked=item["ref"] in links,
+                        cosine=0,
+                        evidence=["全文匹配"],
+                        preview=item["summary"] or item["preview"],
+                    )
+                )
+        hits = hits[:12]
     return json.dumps(hits, ensure_ascii=False)
 
 

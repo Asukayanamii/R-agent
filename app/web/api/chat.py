@@ -96,7 +96,29 @@ async def shards(thread_id: str, query: str = Query("", max_length=256),
     store = get_service().runs
     if ref:
         return Result.success(data=await store.read_shard(thread_id, ref, offset))
-    return Result.success(data=await store.list_shards(thread_id, query, offset))
+    rows = await store.list_shards(thread_id, query, offset)
+    if shared := get_service().services("shared_memory"):
+        topics = await shared.topics(thread_id)
+        for row in rows:
+            row["shared_topic"] = topics.get(row["ref"], "")
+    return Result.success(data=rows)
+
+
+class ShareRequest(BaseModel):
+    thread_id: str
+    ref: str = Field(min_length=1, max_length=64)
+    topic: str = Field(max_length=80)
+    confirm: Literal[True]
+
+
+@router.post("/runs/share")
+async def share(payload: ShareRequest):
+    service = get_service()
+    shared = service.services("shared_memory")
+    if not shared:
+        raise InvalidInput("共享记忆未启用")
+    await shared.change(payload.thread_id, payload.ref, payload.topic)
+    return Result.success(data=True)
 
 
 @router.get('/runs/detail')
