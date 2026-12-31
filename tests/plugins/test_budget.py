@@ -67,3 +67,26 @@ async def test_fallback_policy(monkeypatch):
     assert fallback(turn, "a", routes, 30) == "b"
     turn.review = True
     assert fallback(turn, "a", routes, 30) is None
+
+
+async def test_recipe_cap_across_sessions(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_PRICES", '{"m":[1,0,2]}')
+    monkeypatch.setenv("AGENT_PROJECT_BUDGETS", "{}")
+    center = TaskCenter(SimpleNamespace(runs=SimpleNamespace(path=":memory:")))
+    await center.start()
+    try:
+        await center.db.executemany(
+            "INSERT INTO workflow_jobs VALUES(?,?,?)",
+            [("j1", "recipe", 0.0015), ("j2", "recipe", 0.0015)],
+        )
+
+        async def reserve(job):
+            turn = Turn(job, workspace=root_of(tmp_path))
+            await center.ledger.reserve(turn, "m", 1000, "review", 100)
+
+        await reserve("j1")
+        with pytest.raises(BudgetDenied, match="flow"):
+            await reserve("j2")
+        await reserve("unrelated")
+    finally:
+        await center.stop()

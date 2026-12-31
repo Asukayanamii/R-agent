@@ -42,6 +42,7 @@ class Ledger:
 
     async def setup(self):
         await self.center.db.executescript("""
+        CREATE TABLE IF NOT EXISTS workflow_jobs(job TEXT PRIMARY KEY,owner TEXT,cap REAL);
         CREATE TABLE IF NOT EXISTS charges(
             id TEXT PRIMARY KEY,root TEXT,flow TEXT,task TEXT,day TEXT,stage TEXT,
             model TEXT,amount REAL,state TEXT,tokens INTEGER);
@@ -68,6 +69,15 @@ class Ledger:
         amount = quote(model, size, output)
         day = datetime.now(timezone.utc).date().isoformat()
         root, flow = await self.scope(turn)
+        workflow = await self.center.rows(
+            "SELECT owner,cap FROM workflow_jobs WHERE job=?", turn.thread_id
+        )
+        if workflow:
+            flow = workflow[0]["owner"]
+            if workflow[0]["cap"]:
+                ceiling_by["flow"] = min(
+                    x for x in (workflow[0]["cap"], ceiling_by["flow"]) if x > 0
+                )
         groups = {
             "day": ("root=? AND day=?", (root, day)),
             "month": ("root=? AND day>=? AND day<?", (root, day[:7], day[:7] + "~")),

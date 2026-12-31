@@ -153,3 +153,35 @@ def test_board(app, tmp_path):
         assert not client.get(
             "/chat/tasks", params=dict(workspace=str(tmp_path.parent), view="board")
         ).json()["data"]["board"]
+
+
+def test_recipe_queue_and_approval(app, tmp_path):
+    root = {"workspace": str(tmp_path)}
+
+    def wait_for(phase):
+        for _ in range(120):
+            data = client.get("/chat/tasks", params=dict(root, view="recipes")).json()["data"]
+            item = data["recipes"][0]
+            if item["phase"] == phase:
+                return item
+            time.sleep(0.1)
+        pytest.fail(f"Expected {phase}, got {item}")
+
+    with TestClient(app) as client:
+        assert client.get("/ui/recipes.js").status_code == 200
+        spec = dict(
+            name="run", steps=[dict(goal="check"), dict(goal="follow", after=[1], approval=True)]
+        )
+        url = "/chat/tasks/recipes"
+        key = client.post(url, json=dict(root, confirm=True, action="start", body=spec)).json()[
+            "data"
+        ]
+        first = wait_for("approval")
+        assert not first["active"] and len(first["report"]) == 1
+        approval = dict(
+            root, key=key, confirm=True, action="approve", body=dict(iteration=1, index=2)
+        )
+        assert client.post(url, json=approval).json()["data"] == key
+        final = wait_for("done")
+        assert [r["status"] for r in final["report"]] == ["done", "done"]
+        assert len({r["job"] for r in final["report"]}) == 2

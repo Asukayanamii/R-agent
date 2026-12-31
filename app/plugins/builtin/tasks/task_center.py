@@ -1,6 +1,7 @@
 """本机单实例队列。运行态由会话驱动，不代替用户回答审批。"""
 
 import asyncio
+import json
 import logging
 import os
 from contextlib import aclosing
@@ -117,6 +118,13 @@ class TaskCenter:
 
     async def overview(self, workspace, view=""):
         root = root_of(workspace)
+        if view == "recipes":
+            engine = self.services("workflows")
+            return dict(
+                root=root,
+                available=bool(engine),
+                recipes=await engine.list(self, root) if engine else [],
+            )
         if view == "board":
             from .board import overview
 
@@ -317,17 +325,33 @@ class TaskCenter:
             try:
                 if time() >= self.next_check:
                     await self.heartbeat()
+                engine = self.services("workflows")
+                authorized = []
+                if engine:
+                    try:
+                        await engine.tick(self)
+                        authorized = engine.authorized()
+                    except Exception:
+                        logger.exception("工作流调度失败，继续处理普通任务")
                 if len(self.running) < 2:
                     rows = await self.rows(
-                        """SELECT j.*,p.minutes FROM jobs j LEFT JOIN job_plans p ON j.id=p.job
+                        """SELECT j.*,p.minutes,w.owner FROM jobs j LEFT JOIN job_plans p ON j.id=p.job
+                        LEFT JOIN workflow_jobs w ON w.job=j.id
                         WHERE status='queued' AND due<=? AND root<>? AND (coalesce(total,1)=1 OR ?)
+                        AND (w.job IS NULL OR w.owner IN (SELECT value FROM json_each(?)))
                         ORDER BY due,created LIMIT 1""",
                         time(),
                         next(iter(self.busy_roots.values()), ""),
                         bool(self.services("follow_job")),
+                        json.dumps(authorized),
                     )
                     if rows:
                         row = rows[0]
+                        if row["owner"] and (
+                            self.services("workflows") is not engine
+                            or row["owner"] not in engine.authorized()
+                        ):
+                            continue
                         key = row["id"]
                         changed = await self.db.execute(
                             "UPDATE jobs SET status='running' WHERE id=? AND status='queued'",
