@@ -59,6 +59,7 @@ class Reassign(BaseModel):
 
 
 class Team(BaseModel):
+    alternatives: bool = False
     roles: list[str] = Field(default_factory=list, max_length=4)
     workspace: str
     goals: list[str] = Field(min_length=1, max_length=4)
@@ -182,6 +183,11 @@ def task_routes(get_service):
         if len(set(goals)) != len(goals) or any(not g or len(g) > 2000 for g in goals):
             raise InvalidInput("每个独立目标不超过 2000 字，不能留空或重复")
         center = get_service().center
+        if data.alternatives:
+            service = center.services("alternatives")
+            if not service or data.roles or data.depends or data.scopes:
+                raise InvalidInput("请启用方案比较并独立填写各方案")
+            return Result.success(data=await service.create(center.dev, root, goals, data.contract))
         if data.roles or data.depends or data.scopes or data.contract:
             planner = center.services("team_planner")
             if not planner:

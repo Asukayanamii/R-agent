@@ -148,6 +148,8 @@ class Development:
             log="",
         )
         if local and plan:
+            if plan.get("alternative", start) != start:
+                raise InvalidInput("基线改变，已停止创建后续方案")
             f["plan"] = plan
             if plan["depends"]:
                 f.update(phase="waiting")
@@ -498,6 +500,17 @@ class Development:
                 and (phase == "committed" or (phase == "review" and status == "done"))
             ):
                 async with self.roots.setdefault(f["root"], asyncio.Lock()):
+                    if (f.get("plan") or {}).get("alternative"):
+                        if validate or guard:
+                            raise InvalidInput("候选方案需人工选定后合并")
+                        merged = await self.center.rows(
+                            """SELECT id FROM flows WHERE root=? AND
+                            json_extract(payload,'$.plan.team')=? AND json_extract(payload,'$.phase')='merged'""",
+                            f["root"],
+                            f["plan"]["team"],
+                        )
+                        if merged:
+                            raise InvalidInput("同组已合并其他方案")
                     if validate:
                         await validate(f)
                         # 最终快进之前重新检查授权时限。原工作树和任务分支已由 integrate 核验。
