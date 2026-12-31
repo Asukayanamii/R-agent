@@ -36,6 +36,14 @@ class Goal(BaseModel):
     confirm: Literal[True]
 
 
+class StudioAction(BaseModel):
+    workspace: str
+    key: str
+    action: Literal["trial", "install", "disable", "remove"]
+    value: str = Field(default="", max_length=8192)
+    confirm: Literal[True]
+
+
 class Workflow(BaseModel):
     workspace: str
     confirm: Literal[True]
@@ -70,9 +78,22 @@ def task_routes(get_service):
 
     @router.get("")
     async def overview(
-        workspace: str, view: Literal["", "jobs", "flows", "notes", "board", "recipes"] = ""
+        workspace: str,
+        view: Literal["", "jobs", "flows", "notes", "board", "recipes", "studio"] = "",
     ):
+        if view == "studio":
+            items = await get_service().services("studio").list(root_of(workspace))
+            return Result.success(data={"studio": items})
         return Result.success(data=await get_service().center.overview(workspace, view))
+
+    @router.post("/studio")
+    async def studio(data: StudioAction):
+        result = (
+            await get_service()
+            .services("studio")
+            .action(root_of(data.workspace), data.key, data.action, data.value)
+        )
+        return Result.success(data=result)
 
     @router.post("/recipes")
     async def recipe(data: Workflow):

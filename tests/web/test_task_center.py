@@ -185,3 +185,86 @@ def test_recipe_queue_and_approval(app, tmp_path):
         final = wait_for("done")
         assert [r["status"] for r in final["report"]] == ["done", "done"]
         assert len({r["job"] for r in final["report"]}) == 2
+
+
+@pytest.mark.anyio
+async def test_studio_scope_and_revision(tmp_path):
+    from types import SimpleNamespace
+
+    from langchain_core.tools import ToolException
+
+    from app.common.exceptions import InvalidInput
+    from app.plugins.builtin.studio import Studio
+    from app.plugins.builtin.tasks.task_center import TaskCenter, root_of
+    from app.plugins.tool_spec import ToolSpec
+
+    center = TaskCenter(SimpleNamespace(runs=SimpleNamespace(path=":memory:")))
+    await center.start()
+    try:
+        s = Studio(center)
+        await s.setup()
+        root = root_of(tmp_path)
+        spec = ToolSpec(
+            name="clean", title="clean", steps=["upper"], examples=[dict(source="x", expected="X")]
+        )
+        a, b = [await s.draft(root, "t", "tool", spec) for _ in range(2)]
+        assert await s.action(root, a, "trial", "abc") == "ABC"
+        with pytest.raises(ToolException):
+            await s.invoke(root, "clean", "abc")
+        await s.action(root, a, "install", "")
+        assert await s.invoke(root, "clean", "abc") == "ABC"
+        with pytest.raises(InvalidInput):
+            await s.action(root, b, "install", "")
+        with pytest.raises(InvalidInput):
+            await s.action(root_of(tmp_path.parent), a, "remove", "")
+        await s.action(root, a, "disable", "")
+        await s.action(root, b, "install", "")
+        await s.action(root, b, "remove", "")
+        assert not (await s.list(root))[0]["active"]
+    finally:
+        await center.stop()
+
+
+def test_studio_view(app, tmp_path):
+    with TestClient(app) as client:
+        assert client.get(
+            "/chat/tasks", params=dict(view="studio", workspace=str(tmp_path))
+        ).json()["data"] == {"studio": []}
+        assert client.get("/ui/studio.js").status_code == 200
+
+
+def test_studio_agent_flow(app, tmp_path):
+    from app.agent.turn import Turn, current_turn
+    from app.container import get_service
+    from app.plugins.presets.forge import forge_tool
+
+    async def create():
+        token = current_turn.set(
+            Turn("sample", workspace=str(tmp_path), journal=get_service().runs)
+        )
+        try:
+            await forge_tool.ainvoke(
+                {
+                    "spec": dict(
+                        name="test",
+                        title="test",
+                        steps=["count"],
+                        examples=[dict(source="one", expected="3")],
+                    )
+                }
+            )
+        finally:
+            current_turn.reset(token)
+
+    with TestClient(app) as client:
+        client.portal.call(create)
+        item = client.get(
+            "/chat/tasks", params=dict(view="studio", workspace=str(tmp_path))
+        ).json()["data"]["studio"][0]
+        assert not item["active"]
+        args = dict(workspace=str(tmp_path), key=item["id"], action="install")
+        assert client.post("/chat/tasks/studio", json=args).status_code == 422
+        assert (
+            client.post("/chat/tasks/studio", json=dict(args, confirm=True)).json()["data"]
+            == item["id"]
+        )

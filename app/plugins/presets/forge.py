@@ -12,7 +12,12 @@ async def forge_tool(spec: ToolSpec) -> str:
     turn = current_turn.get()
     if not turn or turn.review:
         raise ToolException("仅普通任务可创建草案")
-    return json.dumps(dict(draft=spec.model_dump(), passed=len(spec.examples)), ensure_ascii=False)
+    studio = turn.journal.services("studio")
+    key = await studio.draft(turn.workspace, turn.thread_id, "tool", spec)
+    return json.dumps(
+        dict(draft=key, passed=len(spec.examples), next="任务中心 → 创作室试用并确认安装"),
+        ensure_ascii=False,
+    )
 
 
 def apply(ctx):
