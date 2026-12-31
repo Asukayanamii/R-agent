@@ -39,8 +39,8 @@ class Goal(BaseModel):
 class StudioAction(BaseModel):
     workspace: str
     key: str
-    action: Literal["trial", "install", "disable", "remove"]
-    value: str = Field(default="", max_length=8192)
+    action: Literal["trial", "install", "disable", "remove", "save"]
+    value: str = Field(default="", max_length=24000)
     confirm: Literal[True]
 
 
