@@ -80,9 +80,10 @@ def task_routes(get_service):
     async def overview(
         workspace: str,
         view: Literal["", "jobs", "flows", "notes", "board", "recipes", "studio"] = "",
+        thread: str = "",
     ):
         if view == "studio":
-            items = await get_service().services("studio").list(root_of(workspace))
+            items = await get_service().services("studio").list(root_of(workspace), thread)
             return Result.success(data={"studio": items})
         return Result.success(data=await get_service().center.overview(workspace, view))
 

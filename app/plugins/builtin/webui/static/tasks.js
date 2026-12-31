@@ -93,7 +93,7 @@
   const views={};
   async function refresh(){
     const stamp=++version;
-    const data=await api("?"+new URLSearchParams({workspace:root,view}));
+    const data=await api("?"+new URLSearchParams({workspace:root,view,thread:threadId||""}));
     if(stamp!==version||!dialog.open)return;
     if(view==="jobs"){
       $("repeatOptions").hidden=!data.scheduling;

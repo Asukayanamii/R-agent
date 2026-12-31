@@ -42,14 +42,8 @@ async def forge(model):
 
 
 async def panel(model):
-    from langchain_core.tools import tool
-
     from app.plugins.builtin.panels import Panel
-
-    @tool
-    def display(spec: Panel) -> str:
-        """Display a table. Metric is a zero-based numeric column index."""
-        return spec.title
+    from app.plugins.presets.worksheets import create_sheet as display
 
     args = await generate(
         model,

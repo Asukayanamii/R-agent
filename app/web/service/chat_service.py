@@ -619,6 +619,8 @@ class ChatService:
         await self._runner.delete_thread(thread_id)
         if self.runs is not None:
             await self.runs.delete(thread_id)
+            if studio := self.services("studio"):
+                await studio.forget(thread_id)
         await self._index.delete(thread_id)
         if self.center:
             await self.center.db.execute("DELETE FROM jobs WHERE id=?", (thread_id,))
