@@ -67,3 +67,16 @@ python -m app.plugins.sdk diff previous.json release.json
 pack 按包名排序生成目录清单，打印原始字节 SHA-256。使用支持硬链接的文件系统，输出必须是新文件。check 使用与远程下载相同的验证器并显示摘要和包数。diff 只输出增删变更的包名、版本、权限和内容摘要，能识别版本号不变的内容变更。不得使用重复字段或重复包名。
 
 插件面板对同名但授权摘要不同的包显示待复核，允许撤销旧授权或核对后重新安装。远程包的授权摘要额外绑定来源主机，与完整清单的下载摘要不同。未取得有效包时不加载工具。
+
+## SDK 2 开发项目
+
+```shell
+python -m app.plugins.sdk init checks
+python -m app.plugins.sdk validate checks
+python -m app.plugins.sdk inspect checks
+python -m app.plugins.sdk test checks
+python -m app.plugins.sdk dev checks
+python -m app.plugins.sdk release release.json checks
+```
+
+init 只创建新目录，目录名需符合包名约束。package.json 保存兼容 lookup:v1 的包，project.json 的 sdk 为字符串 2，permissions 仅允许 read:entries。requires 按包名精确指定同批依赖版本，examples 为查询键和预期值。多个项目目录同时传入，工具检查缺失、版本不符、重名和依赖环。test 与 dev 单次离线执行包内查询示例，inspect 不输出正文。release 先检查和测试再打包。依赖用于发布前同批检查，不会在宿主自动安装其他项目。原有单文件打包、授权摘要、卸载与回滚机制保持兼容。此工具不导入第三方 Python，不运行项目脚本。
