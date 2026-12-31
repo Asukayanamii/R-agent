@@ -61,13 +61,16 @@ class Runs(Snapshots, Journal):
         )
         return rows[0][0] if rows else None
 
-    async def performance(self, thread_id):
+    async def performance(self, thread_id, *, turn=None):
         rows = await self.db.execute_fetchall(
             "SELECT report FROM runs WHERE thread_id=? ORDER BY rowid DESC LIMIT 20", (thread_id,)
         )
         result = {}
-        for row in rows:
-            for s in json.loads(row[0]).get("spans", []):
+        records = [json.loads(row[0]) for row in rows]
+        if turn and turn.router:
+            turn.route_outcomes = turn.router.outcomes(records)
+        for record in records:
+            for s in record.get("spans", []):
                 if s["kind"] == "model":
                     result.setdefault(s["name"], []).append(
                         (
