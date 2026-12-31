@@ -58,6 +58,27 @@
     scroll.append(table);sheet.append(row(filter,output),scroll);parent.append(sheet);update();
     return ()=>({...spec,rows:data.map(r=>r.slice())});
   }
-  window.creationViews.set("app",(card,item)=>mount(card,item.spec));
+  window.creationViews.set("app",(card,item,request)=>{
+    function open(){
+      const current=mount(card,item.spec);
+      const save=button("保存副本",async()=>{
+        await request("save",JSON.stringify(current()));
+        await window.taskPanel.refresh();
+      });
+      const download=button("导出应用",()=>{
+        const file=JSON.stringify({api:"sheet:v1",spec:current()},null,2);
+        const link=el("a");
+        link.href=URL.createObjectURL(new Blob([file],{type:"application/json"}));
+        link.download=item.spec.name+".json";link.click();
+        setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+      });
+      card.append(row(save,download,el("small","","编辑仅在本页生效，保存后生成新版本。")));
+    }
+    if(item.active)open();
+    else{
+      const preview=button("预览应用",()=>{preview.remove();open();});
+      card.append(preview);
+    }
+  });
   window.mountSheet=mount;
 })();

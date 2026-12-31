@@ -303,5 +303,25 @@ def test_sheet_flow(app, tmp_path):
         assert not view("other")
         item = view("sheet")[0]
         assert item["kind"] == "app" and item["spec"]["rows"] == [["Tea", 2]]
+        import json
+
+        def operate(key, action, value=""):
+            return client.post(
+                "/chat/tasks/studio",
+                json=dict(
+                    workspace=str(tmp_path), key=key, action=action, value=value, confirm=True
+                ),
+            ).json()
+
+        version = operate(item["id"], "save", json.dumps(item["spec"] | {"rows": [["Tea", 7]]}))[
+            "data"
+        ]
+        assert version != item["id"] and not view("other")
+        assert operate(version, "install")["data"] == version
+        assert view("other")[0]["spec"]["rows"] == [["Tea", 7]]
         client.portal.call(get_service().services("studio").forget, "sheet")
+        assert len(view("sheet")) == 1
+        assert operate(version, "disable")["code"] == 0
+        assert not view("other")[0]["active"]
+        operate(version, "remove")
         assert not view("sheet")

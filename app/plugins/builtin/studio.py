@@ -42,12 +42,13 @@ class Studio:
 
     async def forget(self, thread):
         await self.center.db.execute(
-            "DELETE FROM creations WHERE kind='app' AND thread=? AND active=0", (thread,)
+            "DELETE FROM creations WHERE kind='app' AND thread=? AND thread<>'' AND active=0",
+            (thread,),
         )
 
     async def list(self, root, thread=""):
         rows = await self.center.rows(
-            "SELECT * FROM creations WHERE root=? AND (kind<>'app' OR thread=? OR active=1) ORDER BY active DESC,rowid DESC LIMIT 100",
+            "SELECT * FROM creations WHERE root=? AND (kind<>'app' OR thread=? OR thread='' OR active=1) ORDER BY active DESC,rowid DESC LIMIT 100",
             root,
             thread,
         )
@@ -66,6 +67,14 @@ class Studio:
             await self.center.db.execute("UPDATE creations SET active=0 WHERE id=?", (key,))
         else:
             spec = self.types[row["kind"]].model_validate_json(row["body"])
+            if action == "save" and row["kind"] == "app":
+                try:
+                    updated = Panel.model_validate_json(value)
+                except ValueError as exc:
+                    raise InvalidInput("请检查应用格式") from exc
+                if updated.name != spec.name:
+                    raise InvalidInput("不能更改应用标识")
+                return await self.draft(root, row["thread"], "app", updated)
             if action == "trial" and row["kind"] == "tool":
                 try:
                     return spec.run(value)
@@ -74,7 +83,8 @@ class Studio:
             if action != "install":
                 raise InvalidInput("不支持的操作")
             changed = await self.center.db.execute(
-                "UPDATE OR IGNORE creations SET active=1 WHERE id=?", (key,)
+                "UPDATE OR IGNORE creations SET active=1,thread=CASE WHEN kind='app' THEN '' ELSE thread END WHERE id=?",
+                (key,),
             )
             if not changed.rowcount:
                 raise InvalidInput("请先停用同名版本")

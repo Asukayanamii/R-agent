@@ -13,7 +13,7 @@
       input.value=spec.examples[0].source;
       card.append(input,button("试运行",async()=>{output.textContent=await request("trial",input.value);}),output);
     }
-    views.get(item.kind)?.(card,item);
+    views.get(item.kind)?.(card,item,request);
     function change(label,verb){
       return button(label,async()=>{
         if(confirm(label+"？仅作用于当前项目。\n"+JSON.stringify(spec,null,2))){
@@ -22,11 +22,11 @@
         }
       });
     }
-    card.append(row(item.active?change("停用","disable"):change("安装","install"),change("删除","remove")));
+    card.append(row(item.active?change("停用","disable"):change(item.kind==="app"?"固定到项目":"安装","install"),change("删除","remove")));
     return card;
   }
   window.creationViews=views;
   register("studio","创作室",{draw:render,compose(){
-    editor.append(el("small","","由 Agent 创建的项目草稿。试用后确认安装，使用 use_custom_tool 调用已安装工具。"));
+    editor.append(el("small","","编辑后先保存副本，再固定到项目。已经固定的版本可停用或删除。"));
   }});
 })();
