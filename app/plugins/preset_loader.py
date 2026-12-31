@@ -3,6 +3,7 @@
 from app.plugins.builtin.preset_manager import Contract, plugin_for
 
 CONTRACTS = {
+    "verifiers": Contract("verifiers", ("commands", "compare"), ("regression_check",)),
     "task_planner": Contract(tools=("plan_tasks",)),
     "impact_graph": Contract(tools=("impact_chain",)),
     "note_evidence": Contract("note_evidence", ("__call__",)),
