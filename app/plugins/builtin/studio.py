@@ -10,13 +10,14 @@ from app.agent.turn import current_turn
 from app.common.exceptions import InvalidInput
 from app.plugins.tool_spec import ToolSpec
 
+from .panels import Panel
 from .tasks.task_center import root_of
 
 
 class Studio:
     def __init__(self, center):
         self.center = center
-        self.types = {"tool": ToolSpec}
+        self.types = {"tool": ToolSpec, "app": Panel}
 
     async def setup(self):
         await self.center.db.executescript("""
@@ -39,9 +40,16 @@ class Studio:
         self.center.notify()
         return key
 
-    async def list(self, root):
+    async def forget(self, thread):
+        await self.center.db.execute(
+            "DELETE FROM creations WHERE kind='app' AND thread=? AND active=0", (thread,)
+        )
+
+    async def list(self, root, thread=""):
         rows = await self.center.rows(
-            "SELECT * FROM creations WHERE root=? ORDER BY active DESC,rowid DESC LIMIT 100", root
+            "SELECT * FROM creations WHERE root=? AND (kind<>'app' OR thread=? OR active=1) ORDER BY active DESC,rowid DESC LIMIT 100",
+            root,
+            thread,
         )
         for row in rows:
             row["spec"] = json.loads(row.pop("body"))

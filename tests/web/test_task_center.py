@@ -268,3 +268,40 @@ def test_studio_agent_flow(app, tmp_path):
             client.post("/chat/tasks/studio", json=dict(args, confirm=True)).json()["data"]
             == item["id"]
         )
+
+
+def test_sheet_flow(app, tmp_path):
+    from app.agent.turn import Turn, current_turn
+    from app.container import get_service
+    from app.plugins.presets.worksheets import create_sheet
+
+    async def create():
+        token = current_turn.set(Turn("sheet", workspace=str(tmp_path), journal=get_service().runs))
+        try:
+            await create_sheet.ainvoke(
+                {
+                    "spec": dict(
+                        name="prices",
+                        title="prices",
+                        columns=["Item", "USD"],
+                        rows=[["Tea", 2]],
+                        metric=1,
+                    )
+                }
+            )
+        finally:
+            current_turn.reset(token)
+
+    with TestClient(app) as client:
+        client.portal.call(create)
+
+        def view(thread):
+            return client.get(
+                "/chat/tasks", params=dict(view="studio", thread=thread, workspace=str(tmp_path))
+            ).json()["data"]["studio"]
+
+        assert not view("other")
+        item = view("sheet")[0]
+        assert item["kind"] == "app" and item["spec"]["rows"] == [["Tea", 2]]
+        client.portal.call(get_service().services("studio").forget, "sheet")
+        assert not view("sheet")
