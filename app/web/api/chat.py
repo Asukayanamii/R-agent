@@ -159,6 +159,11 @@ async def decide(payload: FileDecision):
         payload.thread_id, payload.run_id, payload.path, payload.action))
 
 
+@router.get('/runs/branches')
+async def branches(thread_id: str):
+    return Result.success(data=await get_service().services("lineage").relatives(thread_id))
+
+
 @router.post('/runs/branch')
 async def branch(payload: BranchRequest):
     return Result.success(data=await get_service().branch(

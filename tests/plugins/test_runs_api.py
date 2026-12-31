@@ -67,7 +67,13 @@ def test_run_api_end_to_end(tmp_path, monkeypatch, disabled):
             == []
         )
         assert client.post("/chat/runs/skill", json=thread).status_code == 400
-        assert client.post("/chat/runs/branch", json=query).json()["data"]["thread_id"] != "demo"
+        child = client.post("/chat/runs/branch", json=query).json()["data"]["thread_id"]
+        assert child != "demo"
+        links = client.get("/chat/runs/branches", params=thread).json()["data"]
+        assert links == [dict(source="demo", child=child, run=run["id"], isolated=0)]
+        assert client.get("/chat/runs/branches", params={"thread_id":child}).json()["data"] == links
+        assert not client.get("/chat/runs/branches", params={"thread_id":"other"}).json()["data"]
+        assert client.get("/chat/history",params={"thread_id":child}).json()["data"]["messages"]
         assert client.post("/chat/runs/files", json={**query, "action": "undo"}).json()["data"] == 1
         assert not target.exists()
         assert client.post("/chat/runs/files", json={**query, "action": "undo"}).status_code == 400
