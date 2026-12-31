@@ -58,6 +58,22 @@ def prepare(count, depends, scopes):
     return scheduled, paths, overlaps
 
 
+ROLES = {
+    "planner": "梳理接口和可验证的交付条件，输出计划文档",
+    "researcher": "收集代码证据并形成可核对的调查记录",
+    "developer": "实现目标并补充回归测试",
+    "tester": "优先补齐测试与边界样例",
+    "reviewer": "检查上游差异，提交可复现的审查证据",
+    "integrator": "核对依赖兼容性并执行集成测试",
+}
+
+
+def assignment(role):
+    if role not in ROLES:
+        raise InvalidInput("未知协作角色")
+    return dict(role=role, responsibility=ROLES[role])
+
+
 class Assignment(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     role: str = Field(min_length=1, max_length=40)
@@ -109,11 +125,17 @@ class Planner:
         except (ValueError, TimeoutError) as exc:
             raise InvalidInput("模型未生成有效计划，请检查目标或手动拆分") from exc
 
-    async def create(self, dev, root, goals, depends, scopes, contract):
+    async def create(self, dev, root, goals, depends, scopes, contract, roles=None):
         parents, paths, overlaps = prepare(len(goals), depends, scopes)
+        if roles and len(roles) != len(goals):
+            raise InvalidInput("角色数量应对应每个目标")
+        assigned = [assignment(role) for role in (roles or ["developer"] * len(goals))]
+        team = uuid4().hex
         result = []
         for i, goal in enumerate(goals):
             plan = dict(
+                **assigned[i],
+                team=team,
                 index=i + 1,
                 depends=[result[n - 1]["id"] for n in parents[i]],
                 upstream=parents[i],
@@ -124,6 +146,21 @@ class Planner:
             result.append(await dev.create(root, goal, local=True, plan=plan))
         return result
 
+    async def reassign(self, dev, key, role, expected):
+        async with dev.locks.setdefault(key, asyncio.Lock()):
+            rows = await dev.center.rows("SELECT payload FROM flows WHERE id=?", key)
+            f = json.loads(rows[0]["payload"]) if rows else {}
+            driver = dev.center.services("flow_driver")
+            if (
+                f.get("phase") != "waiting"
+                or f.get("repo")
+                or f.get("plan", {}).get("role") != expected
+                or (driver and driver.state(key)["running"])
+            ):
+                raise InvalidInput("仅可调整已停止自动推进且仍在等待的目标")
+            f["plan"].update(assignment(role))
+            return await dev.save(f)
+
     async def activate(self, dev, f):
         root = f["root"]
         if await command(root, "branch", "--show-current") != f["base"] or await command(
@@ -132,6 +169,7 @@ class Planner:
             raise InvalidInput("请回到干净的原目标分支")
         head = await command(root, "rev-parse", "HEAD")
         await command(root, "merge-base", "--is-ancestor", f["start"], head)
+        handoff = []
         for key in f["plan"]["depends"]:
             rows = await dev.center.rows(
                 "SELECT payload FROM flows WHERE id=? AND root=?", key, root
@@ -140,6 +178,15 @@ class Planner:
             if parent.get("phase") != "merged" or parent["base"] != f["base"]:
                 raise InvalidInput("上游尚未合并到目标分支")
             await command(root, "merge-base", "--is-ancestor", parent["merged"], head)
+            upstream = parent.get("plan", {})
+            if f["plan"].get("team") and upstream.get("team") != f["plan"]["team"]:
+                raise InvalidInput("上游协作批次已变更")
+            handoff.append(
+                dict(
+                    index=upstream.get("index"), role=upstream.get("role"), commit=parent["merged"]
+                )
+            )
+        f["plan"]["handoff"] = handoff
         f.update(phase="issue", start=head)
         return await dev.develop(f)
 

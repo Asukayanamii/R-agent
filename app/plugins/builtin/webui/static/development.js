@@ -31,13 +31,15 @@
         contract.value=draft.contract;
         mapping.value=draft.depends.map((deps,i)=>deps.join(",")+" | "+draft.scopes[i].join(",")).join("\n");
       });
-      plan.append(el("summary","","本地协作依赖与路径"),suggest,contract,mapping);
+      const roles=area("按目标逐行填写可选角色 planner、researcher、developer、tester、reviewer、integrator。角色只影响分工，不改变权限。",120);
+      plan.append(el("summary","","本地协作依赖与路径"),suggest,contract,mapping,roles);
       const team=button("本地并行开发",async()=>{
         const goals=goal.value.split("\n").map(g=>g.trim()).filter(Boolean);
         if(!goals.length || goals.length>4)throw Error("请每行填写一个目标，最多四项");
         if(!confirm("为 "+goals.length+" 个目标安排本地开发？声明路径重叠的目标将按顺序等待上游合并，未声明路径的任务无法预判冲突。"))return;
         const options={};
-        if(!plan.hidden && (contract.value.trim() || mapping.value.trim())){
+        if(!plan.hidden && (contract.value.trim() || mapping.value.trim() || roles.value.trim())){
+          if(roles.value.trim())options.roles=roles.value.trim().split("\n").map(s=>s.trim()||"developer");
           options.contract=contract.value.trim();
           const lines=mapping.value.split("\n");
           if(lines.length>goals.length)throw Error("依赖行不能多于目标行");
@@ -46,7 +48,7 @@
           options.scopes=goals.map((_,i)=>parse(i,1));
         }
         await api("/flows/team",{workspace:workspace(),goals,...options,confirm:true});
-        mapping.value=contract.value="";
+        roles.value=mapping.value=contract.value="";
         goal.value="";await refresh();
       });
       this.stats=el("small");
@@ -72,6 +74,17 @@
       card.append(track);
       if(item.plan){
         card.append(el("small","","目标 "+item.plan.index+" · 等待 "+(item.plan.upstream.join(", ")||"无")));
+        if(item.plan.role)card.append(el("small","",item.plan.role+" · "+item.plan.responsibility));
+        for(const evidence of item.plan.handoff||[])card.append(el("small","","上游 "+evidence.index+" · "+evidence.commit.slice(0,12)));
+        if(item.plan.role&&item.phase==="waiting"&&!item.automation?.running){
+          const select=el("select");
+          for(const role of ["planner","researcher","developer","tester","reviewer","integrator"])select.append(el("option","",role));
+          select.value=item.plan.role;
+          actions.append(select,button("调整分工",async()=>{
+            if(!confirm("确认将等待中的目标分配给 "+select.value+"？"))return;
+            await api("/flows/"+item.id+"/role",{role:select.value,expected:item.plan.role,confirm:true});await refresh();
+          }));
+        }
         if(item.plan.overlaps.length)card.append(el("p","","与目标 "+item.plan.overlaps.join(", ")+" 的建议路径有重叠，已按依赖顺序安排"));
       }
       if(item.log)card.append(el("p","",item.log));
