@@ -62,6 +62,37 @@ def wins(report):
 
 
 class Experience:
+    def portable(self, spec):
+        steps = spec.get("steps")
+        if (
+            set(spec) != {"steps"}
+            or not isinstance(steps, list)
+            or not 2 <= len(steps) <= 8
+            or not all(isinstance(x, str) and x in ALLOWED for x in steps)
+        ):
+            raise InvalidInput("只允许已知的工具顺序")
+        return spec
+
+    async def receive(self, c, root, spec):
+        await self.setup(c)
+        steps = self.portable(spec)["steps"]
+        key = signature_of(steps)
+        item = dict(
+            id=key,
+            steps=steps,
+            support=0,
+            sources=[],
+            source="",
+            advice="导入的参考步骤，按需选择并遵守审批要求：" + " → ".join(steps),
+        )
+        result = await c.db.execute(
+            "INSERT OR IGNORE INTO learned VALUES(?,?,?,0)",
+            (root, key, json.dumps(item, ensure_ascii=False)),
+        )
+        if not result.rowcount:
+            raise InvalidInput("本项目已有该技能")
+        return key
+
     async def duel(self, c, root, key, prior):
         trials = c.services("policy_trials")
         if not trials or prior == key:

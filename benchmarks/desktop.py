@@ -105,6 +105,29 @@ def run(root, seconds):
                         root.querySelector("output").textContent.includes("7");
                 })()"""):
                     raise RuntimeError("interactive sheet")
+                if cycles == 0:
+                    project = window.evaluate_js("window.taskPanel.workspace()")
+                    request("/notes", dict(workspace=project, category="约定", body="map-test"))
+                    window.evaluate_js("""(() => {
+                        document.querySelector('[data-view="lab"]').click();
+                        const tabs=[...document.querySelectorAll("#taskComposer button")];
+                        tabs.find(b=>b.textContent==="记忆图谱").click();
+                    })()""")
+                    deadline = time.monotonic() + 15
+                    while time.monotonic() < deadline:
+                        if window.evaluate_js(
+                            'document.querySelector("#taskItems svg")?.textContent.includes("map-test")'
+                        ):
+                            break
+                        time.sleep(0.15)
+                    else:
+                        raise RuntimeError("memory map")
+                    if not window.evaluate_js("""(() => {
+                        const tabs=[...document.querySelectorAll("#taskComposer button")];
+                        tabs.find(b=>b.textContent==="能力包").click();
+                        return !!document.querySelector("#taskComposer input[type=file]");
+                    })()"""):
+                        raise RuntimeError("pack editor")
                 window.evaluate_js("document.getElementById('tasksClose').click()")
                 key = request("", dict(workspace=str(root), goal="desktop probe", minutes=1))
                 query = urllib.parse.urlencode({"workspace": str(root), "view": "jobs"})

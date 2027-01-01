@@ -59,6 +59,9 @@ def ready(step, states):
 
 
 class Workflows:
+    def portable(self, spec):
+        return Recipe.model_validate(spec).model_dump()
+
     def __init__(self):
         self.live = {}
         self.lock = asyncio.Lock()
