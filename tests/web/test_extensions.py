@@ -91,3 +91,27 @@ def test_duel(app, tmp_path):
 
     with TestClient(app) as client:
         client.portal.call(exercise)
+
+
+def test_goals(app, tmp_path):
+    async def check():
+        c = get_service().center
+        g = c.services("goals")
+        root = root_of(tmp_path)
+        spec = dict(goal="test workflow", cap=1, threshold=1, minutes=1)
+        first = await g.change(c, root, "", "add", spec)
+        second = await g.change(c, root, "", "add", spec)
+        await g.change(c, root, "", "arm", {"id": second})
+        job = await c.enqueue(root, "later", due=9999999999)
+        await c.db.execute("UPDATE jobs SET status='error' WHERE id=?", (job,))
+        await g.tick(c)
+        await g.tick(c)
+        rows = {r["id"]: r for r in await g.items(c, root, "")}
+        assert rows[first]["state"] == "alert" and rows[second]["state"] == "sent"
+        recipes = await c.services("workflows").list(c, root)
+        assert len(recipes) == 1 and "error=1" in recipes[0]["spec"]["steps"][0]["goal"]
+        await g.change(c, root, "", "reset", {"id": first})
+        assert not (await g.items(c, root, ""))[0]["authorized"]
+
+    with TestClient(app) as client:
+        client.portal.call(check)

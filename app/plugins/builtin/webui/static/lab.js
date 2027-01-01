@@ -70,3 +70,27 @@
     return card;
   });
 })();
+
+(() => {
+  const {input,area,row,button}=window.taskPanel;
+  addLabPanel("goals","长期目标",(form,send)=>{
+    const goal=area("目标，如减少构建失败",800), n=input("失败次数","number"), minutes=input("授权分钟","number"), cap=input("费用上限","number");
+    n.value=2;minutes.value=30;cap.value=0;
+    form.append(goal,row("新增失败数",n,"授权分钟",minutes,"费用上限",cap,button("开始监听",async()=>{
+      await send("add",{goal:goal.value,threshold:+n.value,minutes:+minutes.value,cap:+cap.value});goal.value="";
+    })),el("small","","默认只提醒。正预算可授权一次后台分析。已派发任务请在任务模板和后台任务中单独停止。"));
+  },(g,send)=>{
+    const card=el("article"),actions=row();
+    const state={watch:g.authorized?"已授权一次分析":"仅监听",alert:"建议核查失败记录",sent:"已派发 "+g.recipe.slice(0,8),paused:"已暂停"};
+    card.append(el("strong","",g.goal),el("p","",state[g.state]+" · 失败 "+g.failures+"/"+g.threshold));
+    function act(label,verb,question){
+      actions.append(button(label,()=>{if(!question||confirm(question))return send(verb,{id:g.id});}));
+    }
+    if(g.state==="watch"){
+      if(g.cap&&!g.authorized)act("授权一次分析","arm","未来 "+g.minutes+" 分钟达到阈值时，启动一次后台任务？费用上限 "+g.cap+"，工具权限与普通任务相同。");
+      act("暂停","pause");
+    }else act("重新计数","reset","从现在开始重新统计？已有任务不受影响。");
+    act("移除","remove","移除监听？已派发任务不受影响。");
+    card.append(actions);return card;
+  });
+})();

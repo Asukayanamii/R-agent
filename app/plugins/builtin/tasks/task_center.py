@@ -338,6 +338,11 @@ class TaskCenter:
             try:
                 if time() >= self.next_check:
                     await self.heartbeat()
+                    if goals := self.services("goals"):
+                        try:
+                            await goals.tick(self)
+                        except Exception:
+                            logger.exception("目标检查失败，继续普通队列")
                 engine = self.services("workflows")
                 authorized = []
                 if engine:
