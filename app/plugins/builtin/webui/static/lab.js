@@ -66,7 +66,8 @@
       card.append(el("p","","基线 "+d.prior.slice(0,8)+" "+score(d.baseline)+" ｜ 候选 "+score(d.candidate)+" · "+(d.win?"候选胜出":"保留基线")));
       if(d.win)actions.append(button(item.active?"回退对照版本":"晋级并停用基线",()=>send(item.active?"rollback":"promote",{id:item.id,version:d.version})));
     }
-    card.append(source,actions);
+    if(item.source)card.append(source);
+    card.append(actions);
     return card;
   });
 })();

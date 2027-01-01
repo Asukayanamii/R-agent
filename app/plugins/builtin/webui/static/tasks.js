@@ -133,5 +133,5 @@
     views[name]=panel;tabs.append(tab);
     return ()=>{tab.remove();delete views[name];if(view===name)show("jobs").catch(e=>error.textContent=e.message);};
   }
-  window.taskPanel={register,labels,api,editor,input,area,button,row,refresh,open,views,workspace:()=>root};
+  window.taskPanel={register,show,labels,api,editor,input,area,button,row,refresh,open,views,workspace:()=>root};
 })();

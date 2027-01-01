@@ -69,7 +69,31 @@ async def council(model):
     print("5 calls, tokens", result["tokens"])
 
 
-CASES = {"council": council, "panel": panel, "forge": forge, "discover": discover}
+async def package(model):
+    import json
+
+    from app.plugins.presets.forge import forge_tool
+    from app.plugins.presets.packs import validate
+    from app.plugins.tool_spec import ToolSpec
+
+    args = await generate(
+        model,
+        forge_tool,
+        "Make a text utility named small_text that strips whitespace then lowercases, with one example.",
+    )
+    payload = json.dumps(dict(api="capability:v1", items=[dict(kind="tool", spec=args["spec"])]))
+    preview = validate(None, payload)
+    loaded = validate(None, preview.model_dump_json())
+    assert ToolSpec.model_validate(loaded.items[0].spec).run(" PiNK ") == "pink"
+
+
+CASES = {
+    "package": package,
+    "council": council,
+    "panel": panel,
+    "forge": forge,
+    "discover": discover,
+}
 
 
 async def run(case):

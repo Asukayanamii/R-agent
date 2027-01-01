@@ -138,3 +138,67 @@ def test_memory_map(app, tmp_path):
         assert not view()["active"] and view()["label"] == "corrected"
         assert client.post(url, json=payload).status_code == 400
         assert not client.get(url, params={"workspace": str(tmp_path.parent)}).json()["data"]["lab"]
+
+
+def test_pack_preview_and_import(app, tmp_path):
+    import json
+
+    with TestClient(app) as client:
+        args = dict(workspace=str(tmp_path), confirm=True)
+
+        def action(verb, entries):
+            body = {"data": json.dumps(dict(api="capability:v1", items=entries))}
+            return client.post(
+                "/chat/tasks/extensions/packs", json=dict(args, verb=verb, body=body)
+            )
+
+        def items(name):
+            return client.get(
+                "/chat/tasks/extensions/" + name, params=dict(workspace=str(tmp_path))
+            ).json()["data"]["lab"]
+
+        entries = [
+            dict(kind="skill", spec=dict(steps=["read", "edit"])),
+            dict(
+                kind="app",
+                spec=dict(
+                    name="price",
+                    title="prices",
+                    columns=["product", "price"],
+                    rows=[["Tea", 3]],
+                    metric=1,
+                ),
+            ),
+            dict(
+                kind="tool",
+                spec=dict(
+                    name="trim",
+                    title="trim",
+                    steps=["strip"],
+                    examples=[dict(source=" a", expected="a")],
+                ),
+            ),
+            dict(kind="recipe", spec=dict(name="test workflow", steps=[dict(goal="check")])),
+        ]
+        checked = action("preview", entries).json()["data"]["items"]
+        assert len(checked) == 4 and not items("experience")
+        assert action("import", checked).status_code == 400
+        for entry in checked:
+            assert action("import", [entry]).status_code == 200
+        assert not items("experience")[0]["active"]
+        studio = client.get(
+            "/chat/tasks", params=dict(view="studio", workspace=str(tmp_path))
+        ).json()["data"]["studio"]
+        assert len(studio) == 2 and not any(s["active"] for s in studio)
+        assert items("packs")[0]["spec"]["name"] == "test workflow"
+        assert not client.get(
+            "/chat/tasks", params=dict(view="recipes", workspace=str(tmp_path))
+        ).json()["data"]["recipes"]
+        for entry in [
+            dict(kind="python", spec={}),
+            dict(kind="skill", spec=dict(steps=["read", "bash"])),
+            dict(kind="app", spec=entries[1]["spec"] | dict(title="bearer not_a_real_token")),
+            dict(entries[1], active=True),
+        ]:
+            assert action("preview", [entry]).status_code == 400
+        assert action("preview", [entries[2], entries[2]]).status_code == 400
