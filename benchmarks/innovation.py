@@ -53,7 +53,23 @@ async def panel(model):
     assert sum(row[1] for row in Panel.model_validate(args["spec"]).rows) == 8
 
 
-CASES = {"panel": panel, "forge": forge, "discover": discover}
+async def council(model):
+    from app.plugins.presets.council import Question, debate
+
+    result = await debate(
+        model,
+        "synthetic",
+        None,
+        Question(
+            topic="离线笔记工具应选单个 JSON 文件还是 SQLite？需支持全文搜索。",
+            roles=["架构师", "测试工程师"],
+        ),
+    )
+    assert result["calls"] == 5 and len(result["objections"]) == 2 and result["decision"]
+    print("5 calls, tokens", result["tokens"])
+
+
+CASES = {"council": council, "panel": panel, "forge": forge, "discover": discover}
 
 
 async def run(case):
