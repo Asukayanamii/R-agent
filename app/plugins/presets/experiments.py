@@ -149,7 +149,7 @@ class Experiments:
         await store.record_trial(thread, advice, meta)
         return report
 
-    async def run(self, advice, workspace, budget):
+    async def run(self, advice, workspace, budget, *, baseline=""):
         if not advice:
             raise InvalidInput("当前没有可对照的策略建议")
         turn = Turn(
@@ -162,7 +162,7 @@ class Experiments:
             + "\n".join(f"{key} {task}" for key, task, _ in CASES)
         )
         results = {}
-        for name, hint in (("baseline", ""), ("candidate", advice)):
+        for name, hint in (("baseline", baseline), ("candidate", advice)):
             messages = [
                 ("system", "仅对模拟案例进行决策，不调用任何工具。" + hint),
                 ("human", prompt),
@@ -194,7 +194,11 @@ class Experiments:
             )
         return dict(
             model=model_id(self.model),
-            version=signature_of((CASES, advice))[:12],
+            version=(
+                signature_of((CASES, baseline, advice))
+                if baseline
+                else signature_of((CASES, advice))
+            )[:12],
             total=len(CASES),
             **results,
         )

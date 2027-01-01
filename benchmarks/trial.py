@@ -17,7 +17,9 @@ async def run():
         raise ValueError("本地开发配置不一致")
     spans = [dict(kind="tool", name=name, ok=True) for name in ("read", "edit", "verify_changes")]
     rule = candidate([dict(task_id=str(i), spans=spans, status="done") for i in range(3)])
-    report = await Experiments(build_model(settings)).run(rule["advice"], "synthetic", None)
+    report = await Experiments(build_model(settings)).run(
+        rule["advice"], "synthetic", None, baseline="参考步骤：read → edit"
+    )
     for name in ("baseline", "candidate"):
         item = report[name]
         print(name, item["passed"], "/", report["total"], "tokens", item["tokens"])

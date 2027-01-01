@@ -61,3 +61,33 @@ def test_experience(app, tmp_path, monkeypatch):
                 == 200
             )
             assert ("verify_changes" in client.portal.call(c.prompt, root)) == (verb == "enable")
+
+
+def test_duel(app, tmp_path):
+    import json
+
+    from app.plugins.presets.experience import wins
+
+    root = root_of(tmp_path)
+    a = dict(passed=2, tokens=50, cases={"a": True, "b": True})
+    report = dict(baseline=a, candidate=dict(a, tokens=40), version="v", win=True, prior="a")
+    assert wins(report)
+    assert not wins(dict(report, candidate=a))
+    assert not wins(dict(report, candidate=dict(a, tokens=5, cases={"b": True})))
+
+    async def exercise():
+        c = get_service().center
+        service = c.services("experience")
+        await service.setup(c)
+        await c.db.executemany(
+            "INSERT INTO learned VALUES(?,?,?,?)", [(root, "a", "{}", 1), (root, "b", "{}", 0)]
+        )
+        await c.db.execute(
+            "INSERT INTO duels VALUES(?,?,?,?)", (root, "b", "a", json.dumps(report))
+        )
+        for undo, expected in [(False, "b"), (True, "a")]:
+            await service.swap(c, root, "b", "v", undo)
+            assert await c.rows("SELECT id FROM learned WHERE active=1") == [dict(id=expected)]
+
+    with TestClient(app) as client:
+        client.portal.call(exercise)
