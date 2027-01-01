@@ -293,8 +293,19 @@
         const next = await request("/branch",{run_id:run.id, worktree});
         panel.close(); await loadThreads(); await openThread(next.thread_id);
       };
-      block("从本轮继续", button("新建会话分支", () => branch(false)),
+      const preview=el("div");
+      const show=async offset=>{
+        const snapshot=await request("/replay?"+new URLSearchParams({thread_id:session,run_id:run.id,offset}));
+        if(generation!==stamp)return;
+        preview.replaceChildren(meta("检查点共 "+snapshot.count+" 条消息 · 每条展示前 2500 字 · 不执行工具"));
+        if(snapshot.older!=null)preview.append(button("更早",()=>show(snapshot.older)));
+        if(offset)preview.append(button("较新",()=>show(offset-20)));
+        for(const message of snapshot.messages)preview.append(meta(message.role),el("pre","",message.content));
+        if(snapshot.plan?.steps?.length)preview.append(el("pre","",JSON.stringify(snapshot.plan,null,2)));
+      };
+      block("从本轮继续",...(data.replay?[button("回放对话",()=>show(0))]:[]), button("新建会话分支", () => branch(false)),
         button("在独立工作树中继续", () => confirmAction("创建", "将从 Git HEAD 在同级目录新建独立工作树，不复制未提交更改。", () => branch(true))));
+      detail.append(preview);
     }
     await files(run, stamp);
     if (generation === stamp) evaluation(data);

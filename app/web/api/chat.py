@@ -159,6 +159,15 @@ async def decide(payload: FileDecision):
         payload.thread_id, payload.run_id, payload.path, payload.action))
 
 
+@router.get('/runs/replay')
+async def replay(thread_id: str, run_id: str, offset: int = 0):
+    chat = get_service()
+    reader = chat.services("replay")
+    if not reader or offset < 0:
+        raise InvalidInput("请启用回放插件并核对页码")
+    return Result.success(data=await reader.read(chat, thread_id, run_id, offset))
+
+
 @router.get('/runs/branches')
 async def branches(thread_id: str):
     return Result.success(data=await get_service().services("lineage").relatives(thread_id))

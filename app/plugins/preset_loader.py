@@ -3,6 +3,7 @@
 from app.plugins.builtin.preset_manager import Contract, plugin_for
 
 CONTRACTS = {
+    "replay": Contract("replay", ("read",)),
     "alternatives": Contract("alternatives", ("create", "compare")),
     "worksheets": Contract(tools=("create_sheet",)),
     "forge": Contract(tools=("forge_tool",)),
