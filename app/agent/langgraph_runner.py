@@ -284,6 +284,19 @@ class LangGraphRunner:
         logger.debug("读取历史 thread=%s 消息=%d", thread_id, len(view.messages))
         return view
 
+    async def history_at(self, thread_id: str, checkpoint: str, workspace: str):
+        """只按指定的检查点读取。不可用时不回退到最新状态。"""
+        from app.common.exceptions import InvalidInput
+
+        config = self._config(thread_id, workspace)
+        config['configurable']['checkpoint_id'] = checkpoint
+        async with self.runtime.lease(thread_id, scope=workspace) as version:
+            snapshot = await version.graph.aget_state(config)
+        if (not snapshot.values or not snapshot.config or
+                snapshot.config["configurable"].get("checkpoint_id") != checkpoint):
+            raise InvalidInput("历史检查点不可用")
+        return build_history(snapshot.values)
+
     async def fork(self, source: str, dest: str, checkpoint: str, workspace: str):
         """仅复制已结束步骤的对话和摘要，拒绝重放待执行的副作用。"""
         from app.common.exceptions import InvalidInput

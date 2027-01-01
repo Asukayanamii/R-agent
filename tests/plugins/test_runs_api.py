@@ -67,6 +67,14 @@ def test_run_api_end_to_end(tmp_path, monkeypatch, disabled):
             == []
         )
         assert client.post("/chat/runs/skill", json=thread).status_code == 400
+        response = client.get("/chat/runs/replay", params=query)
+        if disabled:
+            assert response.status_code == 400
+        else:
+            replay = response.json()["data"]
+            assert replay["messages"] and replay["files"][0]["path"] == changes[0]["path"]
+        assert client.get("/chat/runs/replay", params={**query, "thread_id":"other"}).status_code == 400
+        assert history()["messages"] == all_rows
         child = client.post("/chat/runs/branch", json=query).json()["data"]["thread_id"]
         assert child != "demo"
         links = client.get("/chat/runs/branches", params=thread).json()["data"]

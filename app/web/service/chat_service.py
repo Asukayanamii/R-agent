@@ -409,7 +409,7 @@ class ChatService:
             evaluation["previous"] = await self.runs.prior_guidance(thread_id)
             if hasattr(self.runs,"trial_versions"):
                 evaluation["versions"] = await self.runs.trial_versions(thread_id)
-        return dict(runs=records, guidance=enabled, evaluation=evaluation)
+        return dict(runs=records, guidance=enabled, evaluation=evaluation, replay=bool(self.services("replay")))
 
     async def trial(self, thread_id):
         self._require_idle(thread_id)
