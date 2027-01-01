@@ -115,3 +115,26 @@ def test_goals(app, tmp_path):
 
     with TestClient(app) as client:
         client.portal.call(check)
+
+
+def test_memory_map(app, tmp_path):
+    with TestClient(app) as client:
+        root = root_of(tmp_path)
+        note = dict(workspace=root, category="约定", body="remember")
+        key = client.post("/chat/tasks/notes", json=note).json()["data"]
+        url = "/chat/tasks/extensions/memory_map"
+
+        def view():
+            return client.get(url, params={"workspace": root}).json()["data"]["lab"][0]["nodes"][0]
+
+        assert view()["id"] == key
+        payload = dict(
+            workspace=root,
+            verb="correct",
+            confirm=True,
+            body=dict(id=key, value="corrected", original="remember"),
+        )
+        assert client.post(url, json=payload).status_code == 200
+        assert not view()["active"] and view()["label"] == "corrected"
+        assert client.post(url, json=payload).status_code == 400
+        assert not client.get(url, params={"workspace": str(tmp_path.parent)}).json()["data"]["lab"]

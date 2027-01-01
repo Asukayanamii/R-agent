@@ -9,7 +9,7 @@ from app.common.exceptions import InvalidInput
 from app.plugins.builtin.tasks.task_center import root_of
 from app.web.result.result import Result
 
-PANELS = {"goals", "experience", "preferences"}
+PANELS = {"memory_map", "goals", "experience", "preferences"}
 
 
 class Action(BaseModel):
