@@ -51,10 +51,59 @@ def discover(records):
     ]
 
 
+def wins(report):
+    a, b = report["baseline"], report["candidate"]
+    if any(ok and not b["cases"].get(key) for key, ok in a["cases"].items()):
+        return False
+    return b["passed"] > a["passed"] or (
+        b["passed"] == a["passed"]
+        and bool(a["tokens"] and b["tokens"] and b["tokens"] < a["tokens"])
+    )
+
+
 class Experience:
+    async def duel(self, c, root, key, prior):
+        trials = c.services("policy_trials")
+        if not trials or prior == key:
+            raise InvalidInput("请启用 experiments 并选择不同技能")
+        rows = await c.rows("SELECT * FROM learned WHERE root=? AND id IN (?,?)", root, key, prior)
+        versions = {
+            r["id"]: json.loads(r["body"])["advice"]
+            for r in rows
+            if bool(r["active"]) == (r["id"] == prior)
+        }
+        if len(versions) != 2:
+            raise InvalidInput("请检查使用中与待选技能")
+        report = await trials.run(versions[key], root, c.ledger, baseline=versions[prior])
+        report.update(prior=prior, win=wins(report))
+        await c.db.execute(
+            "INSERT OR REPLACE INTO duels VALUES(?,?,?,?)", (root, key, prior, json.dumps(report))
+        )
+        return report
+
+    async def swap(self, c, root, key, version, undo):
+        rows = await c.rows("SELECT * FROM duels WHERE root=? AND id=?", root, key)
+        report = json.loads(rows[0]["body"]) if rows else {}
+        if not report.get("win") or version != report["version"]:
+            raise InvalidInput("未胜出或结果已失效")
+        before, after = report["prior"], key
+        if undo:
+            before, after = after, before
+        cur = await c.db.execute(
+            """UPDATE learned SET active=(id=?) WHERE root=? AND id IN (?,?)
+            AND (SELECT count(*) FROM learned WHERE root=? AND ((id=? AND active=1) OR (id=? AND active=0)))=2""",
+            (after, root, before, after, root, before, after),
+        )
+        if cur.rowcount != 2:
+            raise InvalidInput("技能状态已变化")
+
     async def setup(self, c):
         await c.db.execute("""CREATE TABLE IF NOT EXISTS learned(
             root TEXT, id TEXT, body TEXT, active INTEGER, PRIMARY KEY(root,id))""")
+
+        await c.db.execute(
+            "CREATE TABLE IF NOT EXISTS duels(root TEXT,id TEXT,prior TEXT,body TEXT,PRIMARY KEY(root,id))"
+        )
 
     async def items(self, c, root, thread):
         await self.setup(c)
@@ -75,10 +124,21 @@ class Experience:
                 ]
             ):
                 rows.setdefault(item["id"], dict(item, source=thread))
+        for duel in await c.rows("SELECT * FROM duels WHERE root=?", root):
+            if duel["id"] in rows and duel["prior"] in rows:
+                rows[duel["id"]]["duel"] = json.loads(duel["body"])
         return list(rows.values())
 
     async def change(self, c, root, thread, verb, body):
         key = body["id"]
+        if verb == "duel":
+            return await self.duel(c, root, key, body["prior"])
+        if verb in ("promote", "rollback"):
+            return await self.swap(c, root, key, body["version"], verb == "rollback")
+        if verb == "remove":
+            await c.db.execute(
+                "DELETE FROM duels WHERE root=? AND (id=? OR prior=?)", (root, key, key)
+            )
         if verb == "save":
             item = next(
                 (
