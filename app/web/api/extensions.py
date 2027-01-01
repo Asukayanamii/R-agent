@@ -9,7 +9,7 @@ from app.common.exceptions import InvalidInput
 from app.plugins.builtin.tasks.task_center import root_of
 from app.web.result.result import Result
 
-PANELS = {"experience", "preferences"}
+PANELS = {"goals", "experience", "preferences"}
 
 
 class Action(BaseModel):
