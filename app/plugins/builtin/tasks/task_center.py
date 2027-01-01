@@ -208,7 +208,16 @@ class TaskCenter:
         )
         if notes:
             await self.check_notes(workspace, notes)
-        return "\n".join(f"[{n['category']}] {n['body']}" for n in notes if not n["stale"])[:4800]
+        lines = [
+            "\n".join(f"[{n['category']}] {n['body']}" for n in notes if not n["stale"])[:4800]
+        ]
+        for name in ("preferences",):
+            if plugin := self.services(name):
+                try:
+                    lines.append(await plugin.prompt(self, root_of(workspace)))
+                except Exception:
+                    logger.exception("忽略不可用的记忆插件 %s", name)
+        return "\n".join(filter(None, lines))
 
     async def enqueue(
         self,
