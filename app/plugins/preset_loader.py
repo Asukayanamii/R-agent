@@ -3,6 +3,7 @@
 from app.plugins.builtin.preset_manager import Contract, plugin_for
 
 CONTRACTS = {
+    "council": Contract("council", ("items", "change")),
     "memory_map": Contract("memory_map", ("items", "change")),
     "goals": Contract("goals", ("items", "change")),
     "experience": Contract("experience", ("items", "change")),

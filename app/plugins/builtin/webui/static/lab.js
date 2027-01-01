@@ -94,3 +94,25 @@
     card.append(actions);return card;
   });
 })();
+
+(() => {
+  const {row,input,area,button}=window.taskPanel;
+  window.addLabPanel("council","专家议会",(form,send)=>{
+    const topic=area("议题、已知证据与决策标准",1200),roles=input("2 至 4 个角色，用逗号分隔");
+    roles.value="架构师,测试工程师,产品负责人";
+    form.append(topic,row(roles,button("开始讨论",async()=>{
+      const names=roles.value.split(/[,，]/).map(r=>r.trim());
+      if(!confirm("将发送议题与角色给当前模型，预计 "+(names.length*2+1)+" 次请求。不会调用工具，讨论记录保存到当前项目。"))return;
+      await send("start",{topic:topic.value,roles:names});
+    },"primary")));
+  },(d,send)=>{
+    const card=el("article");
+    card.append(el("strong","",d.topic),el("p","",d.decision),el("small","",d.calls+" 次请求 · "+d.tokens+" tokens"));
+    for(const [role,text] of Object.entries(d.proposals)){
+      const detail=el("details");
+      detail.append(el("summary","",role),el("p","",text),el("p","","质询 · "+d.objections[role]));card.append(detail);
+    }
+    card.append(button("删除讨论",()=>{if(confirm("删除此记录？"))return send("remove",{id:d.id});}));
+    return card;
+  });
+})();
