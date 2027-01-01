@@ -211,7 +211,7 @@ class TaskCenter:
         lines = [
             "\n".join(f"[{n['category']}] {n['body']}" for n in notes if not n["stale"])[:4800]
         ]
-        for name in ("preferences",):
+        for name in ("preferences", "experience"):
             if plugin := self.services(name):
                 try:
                     lines.append(await plugin.prompt(self, root_of(workspace)))
