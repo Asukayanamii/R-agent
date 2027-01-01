@@ -40,3 +40,20 @@
     return card;
   });
 })();
+
+(() => {
+  const {button,row,open}=window.taskPanel;
+  window.addLabPanel("experience","技能",(form)=>{
+    form.append(el("small","","当前会话至少三个不同任务成功使用相同工具顺序后产生建议。保存后可跨会话使用。"));
+  },(item,send)=>{
+    const card=el("article"),actions=row(),act=(label,verb)=>button(label,()=>send(verb,{id:item.id}));
+    card.append(el("strong","",item.steps.join(" → ")),el("p","",item.advice),
+      el("small","",item.support+" 次 · "+(item.active?"使用中":item.saved?"已保存":"待审阅")));
+    const source=el("details");
+    source.append(el("summary","","来源回合"),el("p","",item.sources.join(" / ")),button("打开会话",()=>open(item.source)));
+    if(!item.saved)actions.append(act("保存建议","save"));
+    else actions.append(item.active?act("停用","disable"):act("采用","enable"),button("移除",()=>{if(confirm("删除技能记录？"))return send("remove",{id:item.id});}));
+    card.append(source,actions);
+    return card;
+  });
+})();

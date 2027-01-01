@@ -26,3 +26,38 @@ def test_preferences(app, tmp_path):
         assert action("thaw", id=key) == 200
         assert action("edit", id=key, value="new") == 200
         assert "new" not in client.portal.call(c.prompt, root)
+
+
+def test_experience(app, tmp_path, monkeypatch):
+    from app.plugins.presets.experience import discover
+
+    root = root_of(tmp_path)
+    steps = [
+        dict(kind="tool", name=n, ok=True, args="private")
+        for n in ("read", "read", "edit", "verify_changes")
+    ]
+    records = [
+        dict(task_id=str(i), id=str(i), status="done", spans=steps, workspace=root)
+        for i in range(3)
+    ]
+    assert not discover(records[1:] + records[1:])
+    assert not discover(records[1:] + [dict(records[0], files=[dict(decision="undo")])])
+
+    async def runs(thread):
+        return records
+
+    with TestClient(app) as client:
+        c = get_service().center
+        monkeypatch.setattr(c.service.runs, "list", runs)
+        url = "/chat/tasks/extensions/experience"
+        args = dict(workspace=root, thread="a")
+        item = client.get(url, params=args).json()["data"]["lab"][0]
+        assert item["steps"] == ["read", "edit", "verify_changes"] and "private" not in str(item)
+        for verb in ["save", "enable", "disable"]:
+            assert (
+                client.post(
+                    url, json=dict(args, verb=verb, confirm=True, body=dict(id=item["id"]))
+                ).status_code
+                == 200
+            )
+            assert ("verify_changes" in client.portal.call(c.prompt, root)) == (verb == "enable")
