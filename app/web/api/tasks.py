@@ -75,7 +75,10 @@ class Approval(BaseModel):
 
 
 def task_routes(get_service):
+    from .extensions import routes
+
     router = APIRouter(prefix="/tasks")
+    router.include_router(routes(get_service))
 
     @router.get("")
     async def overview(
