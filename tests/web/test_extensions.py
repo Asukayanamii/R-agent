@@ -108,7 +108,8 @@ def test_goals(app, tmp_path):
         await g.tick(c)
         rows = {r["id"]: r for r in await g.items(c, root, "")}
         assert rows[first]["state"] == "alert" and rows[second]["state"] == "sent"
-        assert len(await c.services("workflows").list(c, root)) == 1
+        recipes = await c.services("workflows").list(c, root)
+        assert len(recipes) == 1 and "error=1" in recipes[0]["spec"]["steps"][0]["goal"]
         await g.change(c, root, "", "reset", {"id": first})
         assert not (await g.items(c, root, ""))[0]["authorized"]
 

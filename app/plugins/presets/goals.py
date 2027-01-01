@@ -88,6 +88,16 @@ class Goals:
                 c.notify()
                 engine = c.services("workflows")
                 if engine and time() < end and c.services("goals") is self:
+                    counts = await c.rows(
+                        """SELECT status,count(*) AS total FROM jobs
+                        WHERE root=? AND created>=? AND status IN ('error','timeout','partial','interrupted')
+                        GROUP BY status""",
+                        r["root"],
+                        r["since"],
+                    )
+                    evidence = ", ".join(f"{x['status']}={x['total']}" for x in counts)
+                    if time() >= end or c.services("goals") is not self:
+                        continue
                     recipe = await engine.action(
                         c,
                         r["root"],
@@ -101,6 +111,9 @@ class Goals:
                                 dict(
                                     goal="围绕目标分析近期失败原因，只提供诊断和下一步建议，不改文件、不执行外部动作。目标为 "
                                     + r["goal"]
+                                    + "\n已观测的任务终态统计 "
+                                    + evidence
+                                    + "。区分假设与证据，不编造原因。"
                                 )
                             ],
                         ),
